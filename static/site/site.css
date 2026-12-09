@@ -182,3 +182,19 @@ code { font-family: var(--mono); font-size: 0.9em; background: var(--surface); p
 .toast.error { border-color: var(--down); }
 .toast.ok { border-color: var(--up); }
 @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+
+/* the collector (static/site/collector.js) */
+.col-head { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.col-state { padding: 2px 8px; border-radius: 10px; background: var(--line); font-weight: 600; text-transform: capitalize; }
+.col-live, .col-idle { background: rgba(8, 153, 129, .25); color: #22c7a5; }
+.col-backfilling, .col-catching-up { background: rgba(41, 98, 255, .25); color: #82a6ff; }
+.col-error { background: rgba(242, 54, 69, .25); color: #ff7b86; }
+.col-terms { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 8px 0; }
+.col-terms ol { padding-left: 18px; margin: 6px 0; font-size: 0.9em; color: var(--muted); }
+.col-stats { font-size: 0.9em; color: var(--muted); }
+.col-table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
+.col-table th, .col-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.col-days { display: flex; flex-wrap: wrap; gap: 2px; margin: 6px 0; }
+.col-day { width: 8px; height: 14px; border-radius: 1px; }
+.col-settings summary { cursor: pointer; margin: 8px 0; }
+#collector input, #collector select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; }

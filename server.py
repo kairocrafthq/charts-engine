@@ -231,9 +231,10 @@ class Handler(BaseHTTPRequestHandler):
         if route == "admin":   # the engine's data sources, collector and exchange budget: its account's users
             if not engine_owner:
                 raise HttpError(403, "Forbidden")
-            # its data sources: only signed in on this engine's own page (a token the cloud bound to this engine)
-            if parts[1:2] == ["datasources"] and (not user.engine or user.engine != lic.get("engine_id")):
-                raise HttpError(403, "Sign in on this engine's page (its address) to change its data sources")
+            # its settings (data sources, collector, exchange budget): only signed in on this engine's own page (a
+            # token the cloud bound to this engine); the app has no settings of the engine
+            if not user.engine or user.engine != lic.get("engine_id"):
+                raise HttpError(403, "Sign in on this engine's page (its address) to change its settings")
             return self._admin(method, parts[1:], q, uid)
 
         # ---- market data

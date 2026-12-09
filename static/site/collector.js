@@ -1,0 +1,117 @@
+// The engine's market data collector (roadmap 25.10, docs/COLLECTOR_PLAN.md) on its own page: its terms, settings,
+// the backfill, the live streams, the API budget, the tables and a symbol's coverage. Its owner, signed in with the
+// cloud account (setup.js). Moved from the app's former "Market data collector…" dialog.
+import { el, toast } from './datasources.js';
+
+export function collectorPanel(body, api) {
+  body.dataset.testid = 'collector';
+  const DS = [['klines', '1m klines with taker volume (+ 1h, 4h, 1D)'], ['funding', 'Funding rates'], ['metrics', 'Open interest and long / short ratios (5m)'], ['liquidations', 'Liquidations (live only)']];
+  const fmtT = (s) => s ? new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ') : '–';
+  const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`;
+  const ago = (s) => s == null ? '–' : s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
+  let timer, form = null, cov = null;
+
+  const terms = (st) => {
+    const box = el('input', { type: 'checkbox', 'data-testid': 'col-terms-check' });
+    const ok = el('button', { class: 'btn primary', 'data-testid': 'col-terms-accept', disabled: true, onclick: async () => {
+      try { await api.acceptTerms(); render(); } catch (e) { toast(e.message, 'error'); }
+    } }, 'Accept');
+    box.onchange = () => { ok.disabled = !box.checked; };
+    return el('div', { class: 'col-terms', 'data-testid': 'col-terms' },
+      el('h4', {}, `The collector's terms (version ${st.terms_version})`),
+      el('ol', {}, ...st.terms_text.map((t) => el('li', {}, t))),
+      el('label', { style: { display: 'flex', gap: '8px', alignItems: 'center', margin: '8px 0' } }, box,
+        'I accept these terms and the sources\' own terms (Binance Vision data terms, Binance API terms).'), ok);
+  };
+
+  const settingsForm = (s) => {
+    const f = {
+      database: el('input', { value: s.database, 'data-testid': 'col-db', style: { width: '160px' } }),
+      start: el('input', { type: 'date', value: s.start, 'data-testid': 'col-from' }),
+      universe: el('select', { 'data-testid': 'col-universe' }, ...[['top', 'Top N by 24h volume'], ['all', 'All USDT perpetuals'], ['list', 'A list']].map(([v, t]) => el('option', { value: v, selected: s.universe === v }, t))),
+      top_n: el('input', { type: 'number', min: 1, max: 1000, value: s.top_n, 'data-testid': 'col-topn', style: { width: '70px' } }),
+      symbols: el('input', { value: (s.symbols || []).join(' '), placeholder: 'BTCUSDT ETHUSDT', 'data-testid': 'col-symbols', style: { width: '260px' } }),
+      live: el('input', { type: 'checkbox', checked: s.live, 'data-testid': 'col-live' }),
+      ds: DS.map(([k, t]) => [k, el('input', { type: 'checkbox', checked: s.datasets.includes(k), 'data-testid': `col-ds-${k}` }), t]),
+      busy: el('input', { type: 'number', min: 5, max: 80, value: Math.round(s.ceiling_busy * 100), style: { width: '60px' } }),
+      idle: el('input', { type: 'number', min: 5, max: 80, value: Math.round(s.ceiling_idle * 100), style: { width: '60px' } }),
+    };
+    const save = el('button', { class: 'btn', 'data-testid': 'col-save', onclick: async () => {
+      try {
+        await api.save({ database: f.database.value, start: f.start.value, universe: f.universe.value, top_n: +f.top_n.value,
+          symbols: f.symbols.value, live: f.live.checked, datasets: f.ds.filter(([, c]) => c.checked).map(([k]) => k),
+          ceiling_busy: +f.busy.value / 100, ceiling_idle: +f.idle.value / 100 });
+        toast('Collector settings saved', 'ok'); form = null; render();
+      } catch (e) { toast(e.message, 'error'); }
+    } }, 'Save settings');
+    return el('details', { class: 'col-settings', open: !s.enabled },
+      el('summary', {}, 'Settings'),
+      el('div', { class: 'form-grid' },
+        el('label', {}, 'Database'), el('div', {}, f.database, el('span', { class: 'help' }, ' in the engine\'s ClickHouse; tables of another ingestion are left alone')),
+        el('label', {}, 'Symbols'), el('div', {}, f.universe, ' ', f.top_n, ' ', f.symbols),
+        el('label', {}, 'History from'), f.start,
+        el('label', {}, 'Datasets'), el('div', {}, ...f.ds.map(([, c, t]) => el('label', { style: { display: 'block' } }, c, ' ', t))),
+        el('label', {}, 'Live streams'), el('label', {}, f.live, ' keep the data current from the exchange\'s streams'),
+        el('label', {}, 'API share'), el('div', {}, f.busy, ' % of the IP\'s weight while the engine is in use, ', f.idle, ' % when idle')),
+      save);
+  };
+
+  const coverage = () => {
+    const sym = el('input', { value: cov?.symbol || 'BTCUSDT', 'data-testid': 'col-cov-symbol', style: { width: '120px' } });
+    const out = el('div', { 'data-testid': 'col-coverage' });
+    const show = async () => {
+      try {
+        const c = cov = await api.coverage(sym.value.trim().toUpperCase());
+        out.replaceChildren(
+          el('div', { class: 'col-days' }, ...c.days.map((d) => el('span', { class: 'col-day', title: `${d.day}: ${d.bars} / 1440`, style: { opacity: String(0.25 + 0.75 * Math.min(1, d.bars / 1440)), background: d.bars >= 1440 ? 'var(--up, #089981)' : d.bars ? '#f0b90b' : 'var(--down, #f23645)' } }))),
+          el('div', { class: 'help', 'data-testid': 'col-gaps' }, c.days.length ? (c.gaps.length ? `${c.gaps.length} day(s) with missing minutes: ${c.gaps.slice(-8).join(', ')}` : 'No gaps.') : 'No data for this symbol yet.'),
+          c.gaps.length ? el('button', { class: 'btn small', 'data-testid': 'col-refetch', onclick: async () => {
+            const r = await api.refetch(c.symbol, c.gaps[0], c.gaps.at(-1));
+            toast(`${r.files} file(s) queued again`, 'ok');
+          } }, 'Re-fetch the gaps') : '');
+      } catch (e) { out.textContent = e.message; }
+    };
+    return el('div', {}, el('h4', {}, 'Coverage'), el('div', {}, sym, ' ', el('button', { class: 'btn small', 'data-testid': 'col-cov-show', onclick: show }, 'Show')), out);
+  };
+
+  async function render() {
+    let st;
+    try { st = await api.status(); } catch (e) { body.replaceChildren(el('div', { class: 'err-box' }, e.message)); return; }
+    const s = st.settings;
+    const running = s.enabled;
+    form ||= settingsForm(s);
+    const L = st.live, b = st.budget;
+    body.replaceChildren(
+      el('div', { class: 'col-head' },
+        el('span', { class: `col-state col-${st.state.replace(/\s/g, '-')}`, 'data-testid': 'col-state' }, st.state),
+        el('span', { class: 'help', 'data-testid': 'col-error' }, st.error || (st.source ? `Data source: ${st.source}` : '')),
+        el('span', { style: { flex: 1 } }),
+        running ? el('button', { class: 'btn', 'data-testid': 'col-pause', onclick: async () => { await api.pause(); render(); } }, 'Pause')
+          : el('button', { class: 'btn primary', 'data-testid': 'col-start', disabled: !st.terms, onclick: async () => { try { await api.start(); render(); } catch (e) { toast(e.message, 'error'); } } }, 'Start')),
+      st.terms ? el('div', { class: 'help', 'data-testid': 'col-terms-ok' }, `Terms version ${st.terms.version} accepted ${fmtT(st.terms.at)}.`) : terms(st),
+      form,
+      el('h4', {}, 'Backfill (Binance Vision)'),
+      el('div', { class: 'col-stats', 'data-testid': 'col-jobs' },
+        `Files ${st.files_done} / ${st.files_total}`, st.files_failed ? ` · ${st.files_failed} failed` : '', ` · ${mb(st.bytes)} downloaded · ${st.rows.toLocaleString()} rows`,
+        st.current.length ? ` · now: ${st.current.join(', ')}` : '', st.catchup ? ` · REST catch-up ${st.catchup}` : '',
+        ` · ${st.symbols.length} symbols`),
+      el('h4', {}, 'Live'),
+      el('div', { class: 'col-stats', 'data-testid': 'col-live-stats' },
+        `${L.connections} connection(s), ${L.streams} streams · ${L.messages.toLocaleString()} messages · last ${L.last_message ? ago(Math.round(Date.now() / 1000) - L.last_message) + ' ago' : '–'} · ${L.bars} bars, ${L.liqs} liquidations · ${L.reconnects} reconnects`),
+      el('h4', {}, 'API budget'),
+      el('div', { class: 'col-stats', 'data-testid': 'col-budget' },
+        `IP weight ${b.used} / ${b.limit} (the collector waits above ${Math.round(b.ceiling * 100)} %) · ${st.rest.calls} REST calls, ${st.rest.refused} waits`,
+        b.backoff_until * 1000 > Date.now() ? ` · backing off until ${new Date(b.backoff_until * 1000).toLocaleTimeString()}` : ''),
+      el('h4', {}, 'Tables'),
+      el('table', { class: 'col-table', 'data-testid': 'col-overview' },
+        el('tr', {}, ...['Table', 'Symbols', 'From', 'To', 'Lag', 'Rows', 'Disk'].map((h) => el('th', {}, h))),
+        ...st.overview.filter((r) => !r.error).map((r) => el('tr', { 'data-table': r.table }, el('td', {}, r.table + (r.ours ? '' : ' (not ours)')), el('td', {}, r.symbols),
+          el('td', {}, fmtT(r.first)), el('td', {}, fmtT(r.last)), el('td', {}, ago(r.lag)), el('td', {}, r.rows.toLocaleString()), el('td', {}, mb(r.bytes))))),
+      covBox,
+      st.errors.length ? el('details', {}, el('summary', {}, `Recent errors (${st.errors.length})`), el('ul', { 'data-testid': 'col-errors' }, ...st.errors.map((e) => el('li', {}, `${fmtT(e.at)} ${e.msg}`)))) : '');
+  }
+  const covBox = coverage();
+  render();
+  timer = setInterval(() => { if (!document.body.contains(body)) { clearInterval(timer); return; } if (!body.querySelector('details.col-settings[open]:focus-within')) render(); }, 4000);
+}
+
