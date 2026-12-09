@@ -80,7 +80,7 @@ jobs:
       - name: OSV-Scanner (known malicious packages, MAL-…, and known vulnerabilities)
         run: |
           docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:v2.7.1 scan source -r /src \
-            -L /src/docker/engine-requirements.txt -L /src/docker/engine-nodeps.txt -L /src/backtester/requirements.txt \
+            -L /src/docker/engine-requirements.txt -L /src/docker/engine-nodeps-requirements.txt -L /src/backtester/requirements.txt \
             --format json > osv.json || true
           python3 - <<'PY'
           import json, os
@@ -96,7 +96,7 @@ jobs:
         run: |
           guarddog pypi scan . --no-sandbox --output-format json > gd-source.json || true
           guarddog npm scan . --no-sandbox --output-format json > gd-source-js.json || true
-          for f in docker/engine-requirements.txt docker/engine-nodeps.txt backtester/requirements.txt; do
+          for f in docker/engine-requirements.txt docker/engine-nodeps-requirements.txt backtester/requirements.txt; do
             guarddog pypi verify "$f" --no-sandbox --output-format json > "gd-$(basename "$f" .txt).json" || true
           done
           python3 - <<'PY'

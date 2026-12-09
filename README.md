@@ -293,7 +293,7 @@ The other markets have the same tables in their own databases, each with its own
 ## Development
 
 Python 3.12+ and Node 22+. The engine itself uses only the standard library; the collector's CCXT and Yahoo plugins
-need the packages of `docker/engine-requirements.txt` / `engine-nodeps.txt`, the backtester those of
+need the packages of `docker/engine-requirements.txt` / `engine-nodeps-requirements.txt`, the backtester those of
 `backtester/requirements.txt`.
 
 ```sh

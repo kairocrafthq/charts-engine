@@ -1,7 +1,7 @@
 # The engine image's Python packages (docker/engine.Dockerfile); the engine itself uses only the standard library.
 # Checked by .github/workflows/security.yml (GuardDog, OSV-Scanner, Trivy).
 #
-# the collector's CCXT plugin: its synchronous part (installed without its async dependencies: engine-nodeps.txt)
+# the collector's CCXT plugin: its synchronous part (installed without its async dependencies: engine-nodeps-requirements.txt)
 requests>=2.32,<3
 certifi
 cryptography>=50,<51
@@ -12,3 +12,4 @@ yfinance==1.8.0
 urllib3>=2.8.0
 msgpack>=1.2.3
 setuptools>=84.1.0
+idna>=3.15

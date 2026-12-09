@@ -7,10 +7,10 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/
 
 WORKDIR /app
 # Python packages of the collector's plugins (the engine itself uses only the standard library): listed in
-# docker/engine-requirements.txt and engine-nodeps.txt (CCXT without its async dependencies, which have no wheels
+# docker/engine-requirements.txt and engine-nodeps-requirements.txt (CCXT without its async dependencies, which have no wheels
 # for this Python); binary wheels only; pip removed afterwards (not needed to run; its vendored libraries are older)
-COPY docker/engine-requirements.txt docker/engine-nodeps.txt /tmp/req/
-RUN pip install --no-cache-dir --no-deps -r /tmp/req/engine-nodeps.txt \
+COPY docker/engine-requirements.txt docker/engine-nodeps-requirements.txt /tmp/req/
+RUN pip install --no-cache-dir --no-deps -r /tmp/req/engine-nodeps-requirements.txt \
  && pip install --no-cache-dir --only-binary=:all: -r /tmp/req/engine-requirements.txt \
  && rm -rf /tmp/req && pip uninstall -y -q pip
 # Access from other devices (roadmap 25.13, engine/access.py): Tailscale (Funnel) and cloudflared, run by the engine
