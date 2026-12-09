@@ -1,0 +1,35 @@
+# Bandit (https://bandit.readthedocs.io): security mistakes in our Python code. Results in the Security tab (SARIF).
+name: bandit
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "11 4 * * 1"     # Mondays, 04:11 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  bandit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -q "bandit[sarif]==1.9.4"
+      - name: Bandit (SARIF)
+        run: bandit -r engine backtester server.py -f sarif -o bandit.sarif --exit-zero
+      - name: summary (high severity fails the run)
+        run: |
+          bandit -r engine backtester server.py -q -f txt --exit-zero | tail -n 25 > bandit.txt
+          { echo '### Bandit'; echo '```'; cat bandit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          bandit -r engine backtester server.py -q -lll -iii
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: bandit.sarif
+          category: bandit

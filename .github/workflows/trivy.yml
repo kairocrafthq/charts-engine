@@ -1,0 +1,152 @@
+# Trivy (https://trivy.dev): known vulnerabilities (CVEs) of the OS packages and libraries, committed secrets and
+# misconfigurations, in the source, in the three images built from this commit and (daily, by hand) in the released
+# images installations pull. Results: the Security tab, each run's summary, an SBOM (CycloneDX) per image.
+# Fails on a committed secret or a critical vulnerability that has a fix. See README.md "Security and transparency".
+name: trivy
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"     # daily, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write     # SARIF into the Security tab
+
+env:
+  TRIVY_VERSION: v0.77.0
+
+jobs:
+  source:
+    name: source (dependencies, secrets, misconfigurations)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: scan (SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          format: sarif
+          output: trivy-source.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: trivy-source.sarif
+          category: trivy-source
+      - name: summary (table)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          format: table
+          output: trivy-source.txt
+          skip-setup-trivy: true
+      - run: |
+          { echo '### Trivy: source'; echo '```'; cat trivy-source.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # a committed secret fails the run
+      - name: no secrets
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: "1"
+          skip-setup-trivy: true
+
+  images:
+    name: image ${{ matrix.image }} (built from this commit)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [engine, jsworker, backtester]
+    steps:
+      - uses: actions/checkout@v7
+      - name: build
+        run: docker build -f docker/${{ matrix.image }}.Dockerfile -t scan/${{ matrix.image }}:${{ github.sha }} .
+      - name: scan (SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan/${{ matrix.image }}:${{ github.sha }}
+          scanners: vuln,secret,misconfig
+          format: sarif
+          output: trivy-${{ matrix.image }}.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: trivy-${{ matrix.image }}.sarif
+          category: trivy-image-${{ matrix.image }}
+      - name: summary (table)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan/${{ matrix.image }}:${{ github.sha }}
+          scanners: vuln,secret
+          format: table
+          output: trivy-${{ matrix.image }}.txt
+          skip-setup-trivy: true
+      - run: |
+          { echo '### Trivy: image ${{ matrix.image }}'; echo '```'; cat trivy-${{ matrix.image }}.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan/${{ matrix.image }}:${{ github.sha }}
+          format: cyclonedx
+          output: sbom-${{ matrix.image }}.cdx.json
+          skip-setup-trivy: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom-${{ matrix.image }}
+          path: sbom-${{ matrix.image }}.cdx.json
+      # a critical vulnerability with a fix available fails the run (the badge in README.md shows it)
+      - name: no fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan/${{ matrix.image }}:${{ github.sha }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+
+  released:
+    name: released image ${{ matrix.image }}:latest (what installations pull)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [engine, jsworker, backtester]
+    steps:
+      - name: the image
+        id: ref
+        run: |
+          prefix="${{ vars.IMAGE_PREFIX }}"
+          ref="${prefix:-ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts}-${{ matrix.image }}:latest"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if docker pull -q "$ref"; then echo "found=1" >> "$GITHUB_OUTPUT"; else echo "No release of $ref yet." >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: scan (SARIF)
+        if: steps.ref.outputs.found == '1'
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: ${{ steps.ref.outputs.ref }}
+          scanners: vuln,secret
+          format: sarif
+          output: trivy-released-${{ matrix.image }}.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: steps.ref.outputs.found == '1'
+        with:
+          sarif_file: trivy-released-${{ matrix.image }}.sarif
+          category: trivy-released-${{ matrix.image }}

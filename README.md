@@ -260,9 +260,12 @@ Your exchange API keys never reach the engine: real orders go from your browser,
 
 ## Security and transparency
 
-[![security](https://github.com/kairocrafthq/charts-engine/actions/workflows/security.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/security.yml)
+[![trivy](https://github.com/kairocrafthq/charts-engine/actions/workflows/trivy.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/trivy.yml)
+[![malware scan](https://github.com/kairocrafthq/charts-engine/actions/workflows/malware.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/malware.yml)
 [![codeql](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml)
+[![bandit](https://github.com/kairocrafthq/charts-engine/actions/workflows/bandit.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/bandit.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/kairocrafthq/charts-engine/badge)](https://scorecard.dev/viewer/?uri=github.com/kairocrafthq/charts-engine)
+[![licence: ELv2](https://img.shields.io/badge/licence-ELv2-blue)](LICENSE)
 
 You run this code on your machine, so you should be able to check what it does. The source is all here, the images
 are built from it by the public workflow [`images.yml`](.github/workflows/images.yml), and the scans below run in
@@ -273,7 +276,8 @@ unprivileged user, with a read-only file system, no Linux capabilities and `no-n
 only to its volume and `/tmp`; the jsworker has no network; pip and npm are removed from the images (not needed to
 run); the Debian packages are upgraded at build time.
 
-**The scans** ([`security.yml`](.github/workflows/security.yml), [`codeql.yml`](.github/workflows/codeql.yml),
+**The scans** ([`trivy.yml`](.github/workflows/trivy.yml), [`malware.yml`](.github/workflows/malware.yml),
+[`codeql.yml`](.github/workflows/codeql.yml), [`bandit.yml`](.github/workflows/bandit.yml),
 [`scorecard.yml`](.github/workflows/scorecard.yml); results in the repository's Security tab and each run's
 summary, with an SBOM per image):
 
