@@ -1,6 +1,6 @@
 # The User Engine: market data API, screener client, the alert / paper / trading loops and the collector.
 # User scripts run in the separate "jsworker" container; backtests in "backtester".
-FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.16.0a2-slim@sha256:62de2628c6fb67671f1c6753e2227b2d65f0eef87bb59f14e09257acd44390c6
 
 # Reproducible (README.md "Verify the images"): the base by its digest (Dependabot moves it to each rebuild of the
 # official image, which carries Debian's security fixes), exact packages with their hashes, files dated

@@ -1,7 +1,7 @@
 # Backtester: Python backtest engine (numpy / numba / TA-Lib) for the screener and the strategy tester.
 # Reached only by the engine on the internal compose network (no published port). Reads ClickHouse (SELECT only).
 # Answers only calls carrying the engine's valid licence JWT (backtester/licence_gate.py).
-FROM python:3.13.18-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.15.0-slim@sha256:f5b92f2a669a4c347044f29367f31983280b648250ca94dea66f98c53bc87e58
 
 # Reproducible (README.md "Verify the images"): the base by its digest (Dependabot moves it to each rebuild of the
 # official image, which carries Debian's security fixes), exact packages with their hashes, files dated
