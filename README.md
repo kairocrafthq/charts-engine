@@ -29,42 +29,6 @@ Apple Silicon), and run the same on every system below.
 Pick your system; every way ends with a **setup link**. [After installing](#after-installing-all-systems) is the
 same for all.
 
-### Linux
-
-1. Install Docker Engine (Ubuntu, Debian, Fedora …: [docs.docker.com/engine/install](https://docs.docker.com/engine/install/)),
-   or let the installer do it: run it as root with `INSTALL_DOCKER=1`.
-2. Let your user run Docker without `sudo` (log out and in afterwards), or run the installer with `sudo`:
-
-   ```sh
-   sudo usermod -aG docker "$USER"
-   ```
-
-3. Run the installer:
-
-   ```sh
-   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
-   ```
-
-The engine's files go to `~/kairocraft-engine`. On a server (a VPS) with a domain name, add HTTPS with Let's
-Encrypt:
-
-```sh
-curl -fsSL https://charts.kairocraft.io/install-engine.sh | ENGINE_DOMAIN=engine.example.com ACME_EMAIL=you@example.com sh
-```
-
-### macOS
-
-1. Install [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) (Apple Silicon or
-   Intel) and start it: wait until its whale icon in the menu bar says *Docker Desktop is running*.
-2. Open **Terminal** (Applications → Utilities) and run the installer:
-
-   ```sh
-   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
-   ```
-
-The engine's files go to `~/kairocraft-engine` (your home folder). Docker Desktop must be running for the engine to
-run: turn on *Start Docker Desktop when you sign in* in its settings.
-
 ### Windows
 
 The installer runs in WSL 2 (Linux inside Windows), which Docker Desktop uses anyway.
@@ -87,6 +51,42 @@ The installer runs in WSL 2 (Linux inside Windows), which Docker Desktop uses an
 The engine's files go to `~/kairocraft-engine` inside Ubuntu (in Explorer: `\\wsl$\Ubuntu\home\<you>\kairocraft-engine`).
 Open the setup link in your normal Windows browser: `localhost` reaches the engine. Docker Desktop must be running
 for the engine to run: turn on *Start Docker Desktop when you sign in to your computer* in its settings.
+
+### macOS
+
+1. Install [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) (Apple Silicon or
+   Intel) and start it: wait until its whale icon in the menu bar says *Docker Desktop is running*.
+2. Open **Terminal** (Applications → Utilities) and run the installer:
+
+   ```sh
+   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+   ```
+
+The engine's files go to `~/kairocraft-engine` (your home folder). Docker Desktop must be running for the engine to
+run: turn on *Start Docker Desktop when you sign in* in its settings.
+
+### Linux
+
+1. Install Docker Engine (Ubuntu, Debian, Fedora …: [docs.docker.com/engine/install](https://docs.docker.com/engine/install/)),
+   or let the installer do it: run it as root with `INSTALL_DOCKER=1`.
+2. Let your user run Docker without `sudo` (log out and in afterwards), or run the installer with `sudo`:
+
+   ```sh
+   sudo usermod -aG docker "$USER"
+   ```
+
+3. Run the installer:
+
+   ```sh
+   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+   ```
+
+The engine's files go to `~/kairocraft-engine`. On a server (a VPS) with a domain name, add HTTPS with Let's
+Encrypt:
+
+```sh
+curl -fsSL https://charts.kairocraft.io/install-engine.sh | ENGINE_DOMAIN=engine.example.com ACME_EMAIL=you@example.com sh
+```
 
 ### After installing (all systems)
 
