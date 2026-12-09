@@ -1,4 +1,5 @@
 import { smartFibSeries } from './smartfib.js';
+import { detectPatterns, KINDS as PATTERN_KINDS } from './patterns.js';
 
 // Indicator definitions and calculations. Every calc returns {plotKey: Array<number|null>} aligned to bars.
 
@@ -327,6 +328,26 @@ export const INDICATORS = {
         for (const l of lv) { const k = keys[l.r]; if (k) out[k][i] = l.price; }
       }
       return out;
+    },
+  },
+  patterns: {
+    // patterns.js, no look-ahead: each pattern labelled on the bar its last swing becomes known (pivot bars later), its
+    // breakout on the bar that closes beyond its line; the lines drawn from the pattern's first swing (or, `lines`,
+    // from the bar it is known on). Labels and breakouts: `_shapes` (plotshape-style, drawn by indrender.js).
+    name: 'Auto Chart Patterns', short: 'Patterns', overlay: true, gaps: true,
+    params: [P('pivot', 'Swing strength (bars each side)', 5), P('maxLen', 'Longest pattern (bars)', 150),
+      P('lines', 'Lines', 'Whole pattern', { opts: ['Whole pattern', 'From detection (no look-ahead)'] })],
+    plots: [L('up', 'Upper line', '#2962ff', { w: 1 }), L('lo', 'Lower line', '#2962ff', { w: 1 }), L('neck', 'Neckline', '#ff9800', { w: 1 })],
+    calc: (b, p) => {
+      const r = detectPatterns(b, { pivot: Math.max(2, p.pivot | 0), maxLen: Math.max(20, p.maxLen | 0), whole: p.lines !== 'From detection (no look-ahead)' });
+      const flags = (f) => { const a = new Array(b.length).fill(false); for (const x of r.patterns) { const i = f(x); if (i != null) a[i] = true; } return a; };
+      const color = (bias) => (bias > 0 ? '#089981' : bias < 0 ? '#f23645' : '#787b86');
+      const shapes = Object.entries(PATTERN_KINDS).map(([k, d]) => ({ k: 'p_' + k, title: d.label, location: d.bias > 0 ? 'belowbar' : 'abovebar',
+        shape: d.bias > 0 ? 'labelup' : 'labeldown', color: color(d.bias), text: d.label, size: 'auto', data: flags(x => (x.kind === k ? x.e : null)) }))
+        .filter(s => s.data.some(Boolean));
+      shapes.push({ k: 'brk_up', title: 'Breakout up', location: 'belowbar', shape: 'triangleup', color: '#089981', text: '', size: 'small', data: flags(x => (x.breakout > 0 ? x.end : null)) },
+        { k: 'brk_dn', title: 'Breakout down', location: 'abovebar', shape: 'triangledown', color: '#f23645', text: '', size: 'small', data: flags(x => (x.breakout < 0 ? x.end : null)) });
+      return { up: r.up, lo: r.lo, neck: r.neck, _shapes: shapes, _patterns: r.patterns };
     },
   },
   taker: {
