@@ -79,6 +79,7 @@ jobs:
       - run: pip install -q guarddog==3.2.0 "bandit[sarif]==1.9.4"
       - name: OSV-Scanner (known malicious packages, MAL-…, and known vulnerabilities)
         run: |
+          for _ in 1 2 3 4; do docker pull -q ghcr.io/google/osv-scanner:v2.7.1 && break; sleep 15; done   # a registry hiccup is not a finding
           docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:v2.7.1 scan source -r /src \
             -L /src/docker/engine-requirements.txt -L /src/docker/engine-nodeps-requirements.txt -L /src/backtester/requirements.txt \
             --format json > osv.json || true
@@ -175,6 +176,7 @@ jobs:
       - name: OSV-Scanner on the image (known malicious packages)
         run: |
           docker save scan/${{ matrix.image }}:${{ github.sha }} -o image.tar
+          for _ in 1 2 3 4; do docker pull -q ghcr.io/google/osv-scanner:v2.7.1 && break; sleep 15; done   # a registry hiccup is not a finding
           docker run --rm -v "$PWD:/w" ghcr.io/google/osv-scanner:v2.7.1 scan image --archive /w/image.tar --format json > osv-image.json || true
           python3 -c "
           import json; d = json.load(open('osv-image.json'))
@@ -183,6 +185,7 @@ jobs:
       - name: ClamAV (malware signatures, every file of the image)
         run: |
           mkdir fs && docker export "$(docker create scan/${{ matrix.image }}:${{ github.sha }})" | tar -x -C fs 2>/dev/null || true
+          for _ in 1 2 3 4; do docker pull -q clamav/clamav:stable && break; sleep 15; done   # a registry hiccup is not a finding
           docker run --rm -v "$PWD/fs:/scan:ro" --entrypoint sh clamav/clamav:stable -c \
             'freshclam --quiet; clamscan --version; clamscan -r -i --max-filesize=200M --max-scansize=400M /scan' | tee clamav.txt
           { echo '### ClamAV: image ${{ matrix.image }}'; echo '```'; tail -n 12 clamav.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
