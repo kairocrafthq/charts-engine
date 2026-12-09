@@ -25,6 +25,9 @@ async function load() {
   $('#pair').hidden = s.paired || s.env_key;
   $('#token-note').hidden = !s.setup_token || !!new URLSearchParams(location.search).get('token');
   set('sources', s.sources > 0, s.sources > 0 ? `${s.sources} enabled` : 'None yet: add one under Settings (signed in)');
+  // engine/secretbox.py: SECRET_KEY / SECRET_KEY_FILE (outside the data volume), or an older engine's key in the volume
+  const k = s.secrets || {};
+  set('secrets', k.key === 'env' || k.key === 'file', k.key === 'env' ? 'SECRET_KEY (outside the data volume)' : k.key === 'file' ? 'SECRET_KEY_FILE (outside the data volume)' : (k.warning || ''));
   $('[data-testid=setup-version]').textContent = `API ${s.api} · build ${s.build || '?'}`;
   status = s;
   settings();

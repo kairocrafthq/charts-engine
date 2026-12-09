@@ -16,7 +16,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from engine import alerts, ch, cloudrpc, config, datasources, flow, licence, live, market, paper, plans, screener, tokens, trading
+from engine import alerts, ch, cloudrpc, config, datasources, flow, licence, live, market, paper, plans, screener, secretbox, tokens, trading
 from engine.collector import core as collector, terms as collector_terms
 from engine import access
 
@@ -452,10 +452,15 @@ def setup_status() -> dict:
     except Exception as e:   # noqa: BLE001
         out["clickhouse"] = {"ok": False, "error": str(e)[:200]}
     out["sources"] = len(datasources.sources())   # enabled data sources (their details: signed in, below)
+    out["secrets"] = secretbox.status()           # where the key of the stored passwords is (not the key)
     return out
 
 
 def main():
+    try:   # stored passwords / keys of an older engine: Fernet with SECRET_KEY, the old key out of the volume
+        secretbox.migrate()
+    except Exception as e:   # noqa: BLE001
+        print(f"User Engine: could not re-encrypt the stored secrets: {e}", file=sys.stderr)
     datasources.bootstrap_default()   # the data sources, the screener's caches
     screener.warm_up()
     if not cloudrpc.ready():

@@ -51,23 +51,3 @@ class Access(unittest.TestCase):
             access._st.update(state="on")
         self.assertEqual(access.public_url(), "https://engine.example.com")
 
-
-class SecretKey(unittest.TestCase):
-    """The engine's own key (datasources._secret_key): made once in its data volume, kept across restarts."""
-
-    def test_kept_in_the_data_volume(self):
-        from engine import datasources
-        with tempfile.TemporaryDirectory() as d:
-            old_dir, old_env = config.ENGINE_DATA_DIR, os.environ.pop("SECRET_KEY", None)
-            config.ENGINE_DATA_DIR = Path(d)
-            try:
-                k1 = datasources._secret_key()
-                f = Path(d) / "secret.key"
-                self.assertTrue(f.exists())
-                self.assertEqual(f.stat().st_mode & 0o777, 0o600)
-                os.environ.pop("SECRET_KEY")              # a new process: read back, not made again
-                self.assertEqual(datasources._secret_key(), k1)
-            finally:
-                config.ENGINE_DATA_DIR = old_dir
-                if old_env is not None:
-                    os.environ["SECRET_KEY"] = old_env

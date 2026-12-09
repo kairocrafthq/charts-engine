@@ -2,20 +2,16 @@
 
 A source is a ClickHouse server + database + one OHLCV table per native timeframe + column mapping.
 Symbols are exposed as PREFIX:SYMBOL (e.g. BINANCE:BTCUSDT) so several sources can coexist.
-Passwords are stored encrypted with SECRET_KEY from .env (SHA-256 CTR keystream + HMAC tag, stdlib only).
+Passwords are stored encrypted (engine/secretbox.py: Fernet with SECRET_KEY, kept outside the data volume).
 """
-import base64
-import hashlib
-import hmac
 import json
 import os
 import re
-import secrets
 import threading
 import time
 import uuid
 
-from . import ch, config, live, localstore
+from . import ch, config, live, localstore, secretbox
 
 
 # App timeframes: id -> seconds (1M is nominal)
@@ -54,54 +50,9 @@ DEFAULT_COLUMNS = {"symbol": "symbol", "time": "timestamp", "open": "open", "hig
 # --------------------------------------------------------------------------- secret handling
 
 
-def _secret_key() -> bytes:
-    """SECRET_KEY from the environment, else the engine's own key in its data volume (ENGINE_DATA_DIR/secret.key,
-    made once, 0600): it encrypts the data sources' passwords and the collector's / access settings' API keys, so it
-    must survive updates (it was written to the image's .env before: lost with the container)."""
-    key = os.environ.get("SECRET_KEY")
-    if not key:
-        f = config.ENGINE_DATA_DIR / "secret.key"
-        try:
-            key = f.read_text().strip()
-        except FileNotFoundError:
-            key = ""
-        if not key:
-            key = secrets.token_hex(32)
-            config.ENGINE_DATA_DIR.mkdir(parents=True, exist_ok=True)
-            fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as out:
-                out.write(key + "\n")
-        os.environ["SECRET_KEY"] = key
-    return hashlib.sha256(key.encode()).digest()
-
-
-def _keystream(key: bytes, nonce: bytes, n: int) -> bytes:
-    out, ctr = b"", 0
-    while len(out) < n:
-        out += hashlib.sha256(key + nonce + ctr.to_bytes(8, "big")).digest()
-        ctr += 1
-    return out[:n]
-
-
-def encrypt(plain: str) -> str:
-    if not plain:
-        return ""
-    key, nonce = _secret_key(), secrets.token_bytes(16)
-    data = plain.encode()
-    ct = bytes(a ^ b for a, b in zip(data, _keystream(key, nonce, len(data))))
-    tag = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
-    return base64.b64encode(nonce + tag + ct).decode()
-
-
-def decrypt(token: str) -> str:
-    if not token:
-        return ""
-    raw = base64.b64decode(token)
-    nonce, tag, ct = raw[:16], raw[16:32], raw[32:]
-    key = _secret_key()
-    if not hmac.compare_digest(tag, hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]):
-        raise ValueError("Cannot decrypt password (SECRET_KEY may have changed)")
-    return bytes(a ^ b for a, b in zip(ct, _keystream(key, nonce, len(ct)))).decode()
+# Passwords and keys: engine/secretbox.py (Fernet, the key outside the data volume)
+encrypt = secretbox.encrypt
+decrypt = secretbox.decrypt
 
 
 # --------------------------------------------------------------------------- source object
@@ -364,7 +315,24 @@ def test_connection(cfg: dict) -> dict:
     ver = c.query("SELECT version() AS v")[0]["v"]
     dbs = [r["name"] for r in c.query(
         "SELECT name FROM system.databases WHERE name NOT IN ('system','INFORMATION_SCHEMA','information_schema') ORDER BY name")]
-    return {"version": ver, "databases": dbs}
+    # A data source only reads: a user that can also write is worth a warning (its password is stored here). Not for
+    # the engine's own ClickHouse (CH_URL with CH_USER): the collector writes there.
+    own = _url(cfg.get("url", "")) == _url(config.CH_URL) and (cfg.get("user") or "default") == config.CH_USER
+    return {"version": ver, "databases": dbs, "own": own, "can_write": None if own else _can_write(c)}
+
+
+_WRITE_GRANTS = re.compile(r"\bGRANT\b.*\b(ALL|INSERT|ALTER|CREATE|DROP|TRUNCATE|OPTIMIZE|SYSTEM|ACCESS MANAGEMENT)\b", re.I)
+
+
+def _can_write(c: "ch.Client") -> bool | None:
+    """True when the user may change data (readonly = 0 and a write grant), False when not, None when unknown."""
+    try:
+        if int(c.query("SELECT getSetting('readonly') AS r")[0]["r"]) > 0:
+            return False
+        grants = [next(iter(r.values())) for r in c.query("SHOW GRANTS")]
+    except (ch.CHError, KeyError, IndexError, ValueError, StopIteration):
+        return None
+    return any(_WRITE_GRANTS.search(str(g)) for g in grants)
 
 
 def _kind(engine: str) -> str:

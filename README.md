@@ -29,6 +29,19 @@ Apple Silicon), and run the same on every system below.
 Pick your system; every way ends with a **setup link**. [After installing](#after-installing-all-systems) is the
 same for all.
 
+The installer comes from this repository's **GitHub release**, never from our website, and checks what it downloads:
+the release's files (docker-compose.yml with every image pinned by its sha256 digest) must have the sha256 written
+into that release's `install.sh`, and with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+installed it checks their signature too. Before running it you can check the installer itself
+([Verify the release](#verify-the-release-and-the-images)):
+
+```sh
+gh attestation verify install.sh --repo kairocrafthq/charts-engine
+```
+
+It is downloaded to a file and then run (not piped into `sh`), and all its steps are in one function called on its
+last line: a download cut short runs nothing.
+
 ### Windows
 
 The installer runs in WSL 2 (Linux inside Windows), which Docker Desktop uses anyway.
@@ -45,7 +58,8 @@ The installer runs in WSL 2 (Linux inside Windows), which Docker Desktop uses an
    there:
 
    ```sh
-   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+   curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/latest/download/install.sh
+   sh install.sh
    ```
 
 The engine's files go to `~/kairocraft-engine` inside Ubuntu (in Explorer: `\\wsl$\Ubuntu\home\<you>\kairocraft-engine`).
@@ -59,7 +73,8 @@ for the engine to run: turn on *Start Docker Desktop when you sign in to your co
 2. Open **Terminal** (Applications → Utilities) and run the installer:
 
    ```sh
-   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+   curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/latest/download/install.sh
+   sh install.sh
    ```
 
 The engine's files go to `~/kairocraft-engine` (your home folder). Docker Desktop must be running for the engine to
@@ -67,8 +82,7 @@ run: turn on *Start Docker Desktop when you sign in* in its settings.
 
 ### Linux
 
-1. Install Docker Engine (Ubuntu, Debian, Fedora …: [docs.docker.com/engine/install](https://docs.docker.com/engine/install/)),
-   or let the installer do it: run it as root with `INSTALL_DOCKER=1`.
+1. Install Docker Engine (Ubuntu, Debian, Fedora …: [docs.docker.com/engine/install](https://docs.docker.com/engine/install/)).
 2. Let your user run Docker without `sudo` (log out and in afterwards), or run the installer with `sudo`:
 
    ```sh
@@ -78,19 +92,21 @@ run: turn on *Start Docker Desktop when you sign in* in its settings.
 3. Run the installer:
 
    ```sh
-   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+   curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/latest/download/install.sh
+   sh install.sh
    ```
 
 The engine's files go to `~/kairocraft-engine`. On a server (a VPS) with a domain name, add HTTPS with Let's
 Encrypt:
 
 ```sh
-curl -fsSL https://charts.kairocraft.io/install-engine.sh | ENGINE_DOMAIN=engine.example.com ACME_EMAIL=you@example.com sh
+ENGINE_DOMAIN=engine.example.com ACME_EMAIL=you@example.com sh install.sh
 ```
 
 ### After installing (all systems)
 
-The installer pulls the images, starts the engine with its own ClickHouse and ends with:
+The installer pulls the images (by digest), writes `.env` once (random passwords and `SECRET_KEY`, the key of the
+passwords and API keys you enter later), starts the engine with its own ClickHouse and ends with:
 
 ```
   Setup:    http://localhost:8090/setup?token=…
@@ -104,13 +120,13 @@ The installer pulls the images, starts the engine with its own ClickHouse and en
 
 | | Command (in the terminal, in `~/kairocraft-engine`; on Windows in Ubuntu) |
 |---|---|
-| Update | run the installer again (it keeps `.env`, the pairing and the data), or `docker compose pull && docker compose up -d` |
+| Update | download the newer release's `install.sh` and run it (it keeps `.env`, the pairing and the data); the images are pinned by digest, so `docker compose pull` alone does not change them |
 | Stop / start | `docker compose stop` / `docker compose start` |
 | Logs | `docker compose logs -f engine` |
 | Remove | `docker compose down -v` (deletes the data too), delete the folder, revoke the engine in the app |
 
-The installer is [`deploy/install.sh`](deploy/install.sh) in this repository: read it before running it if you
-like. Options (environment variables before `sh`): `ENGINE_DIR`, `VERSION` (a release instead of the latest),
+The installer is [`deploy/install.sh`](deploy/install.sh) in this repository (the release's copy has the release's
+version and sha256 filled in): read it before running it. Options (environment variables before `sh`): `ENGINE_DIR`,
 `ENGINE_PORT` (8090), `ENGINE_BIND=0.0.0.0` (reachable from your local network, not only this computer), `CH_URL` /
 `CH_USER` / `CH_PASSWORD` (your own ClickHouse instead of the bundled one).
 
@@ -120,13 +136,19 @@ The same images and hardening, without the installer.
 
 ### Docker Compose
 
+The release's `kairocraft-engine-<version>.tar.gz` has the compose files with every image pinned by its digest:
+
 ```sh
-git clone https://github.com/kairocrafthq/charts-engine && cd charts-engine/deploy
-cp .env.example .env        # set CH_PASSWORD (any long random string) and SETUP_TOKEN
+V=0.9.0   # a release
+curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/download/v$V/kairocraft-engine-$V.tar.gz
+gh attestation verify kairocraft-engine-$V.tar.gz --repo kairocrafthq/charts-engine
+tar -xzf kairocraft-engine-$V.tar.gz && cd kairocraft-engine
+cp .env.example .env        # set CH_PASSWORD, SETUP_TOKEN and SECRET_KEY (long random strings)
 docker compose --profile clickhouse up -d
 ```
 
-Then open `http://localhost:8090/setup?token=<SETUP_TOKEN>`. Update: `docker compose pull && docker compose up -d`.
+Then open `http://localhost:8090/setup?token=<SETUP_TOKEN>`. Without a release (from a clone of this repository),
+`deploy/` works the same with `:latest` images.
 
 ### Plain `docker run`
 
@@ -135,7 +157,7 @@ indicators, with no network at all) and the **backtester** (screener and backtes
 With your own ClickHouse (`CH_URL`), and `VERSION` set to `latest` or a release tag:
 
 ```sh
-IMG=ghcr.io/kairocrafthq/charts; VERSION=latest
+IMG=ghcr.io/kairocrafthq/charts; VERSION=latest   # better: a release's digests, e.g. $IMG-engine@sha256:… (its notes)
 docker network create kairocraft-engine
 
 # jsworker: user scripts; no network, read-only, no capabilities, unprivileged (nobody)
@@ -163,6 +185,7 @@ docker run -d --name engine --restart unless-stopped \
   -e CLOUD_URL=https://api.charts.kairocraft.io -e CLOUD_PUBLIC_URL=https://charts.kairocraft.io \
   -e ALLOWED_ORIGINS=https://charts.kairocraft.io -e SETUP_TOKEN=<a random string> \
   -e CH_URL=http://<your-clickhouse>:8123 -e CH_USER=<user> -e CH_PASSWORD=<password> \
+  -e SECRET_KEY=<a long random string, kept: it encrypts the passwords and API keys you enter> \
   -e BACKTESTER_URL=http://backtester:8090 \
   $IMG-engine:$VERSION
 ```
@@ -193,7 +216,7 @@ address you give it in the app.
 | The cloud (`CLOUD_URL`) | yes | pairing, the licence (no licence, no service), your alerts' definitions |
 | The collector | no | off until you accept its terms and start it on the engine's page |
 | Each collector source (Binance markets, Bybit, OKX, Hyperliquid, CCXT, Alpaca, Polygon, Yahoo) | no | each off until you turn it on |
-| Access from other devices (Tailscale Funnel, Cloudflare Tunnel, own address) | no | off (*this computer only*) until you choose one |
+| Access from other devices (Tailscale for your devices, Cloudflare Tunnel, own address) | no | off (*this computer only*) until you choose one |
 | Caddy (HTTPS with your own domain) | no | the `caddy` profile |
 
 ## Configuration
@@ -208,7 +231,7 @@ address you give it in the app.
 | `CH_URL`, `CH_USER`, `CH_PASSWORD`, `CH_MARKET_DB` | bundled ClickHouse, `default` | the market data |
 | `ENGINE_BIND`, `ENGINE_PORT` | `127.0.0.1`, `8090` | where it listens (Compose) |
 | `ENGINE_DATA_DIR` | `/data` | its own state: the key, the licence, data sources, collector and access settings |
-| `SECRET_KEY` | made once in `/data/secret.key` | encrypts the data sources' passwords and the API keys / tunnel tokens you enter |
+| `SECRET_KEY` / `SECRET_KEY_FILE` | – (the installer makes one in `.env`) | encrypts the data sources' passwords and the API keys / tunnel tokens you enter (Fernet); not in the data volume. `SECRET_KEY_FILE`: a file with it, e.g. a Docker secret |
 
 ## How it works
 
@@ -271,10 +294,56 @@ You run this code on your machine, so you should be able to check what it does. 
 are built from it by the public workflow [`images.yml`](.github/workflows/images.yml), and the scans below run in
 public on every change and **every day**.
 
+### Verify the release and the images
+
+Every release is built by the public workflow [`images.yml`](.github/workflows/images.yml) from its tag, and
+everything it publishes can be checked:
+
+- **Build provenance** (SLSA, signed by GitHub): which commit and which workflow built each image and each file.
+
+  ```sh
+  gh attestation verify install.sh --repo kairocrafthq/charts-engine
+  gh attestation verify oci://ghcr.io/kairocrafthq/charts-engine@sha256:<digest> --repo kairocrafthq/charts-engine
+  ```
+
+- **Signatures** (cosign, keyless: the certificate names the workflow and the tag):
+
+  ```sh
+  cosign verify ghcr.io/kairocrafthq/charts-engine@sha256:<digest> \
+    --certificate-identity https://github.com/kairocrafthq/charts-engine/.github/workflows/images.yml@refs/tags/v<version> \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  cosign verify-blob install.sh --bundle install.sh.sigstore.json \
+    --certificate-identity https://github.com/kairocrafthq/charts-engine/.github/workflows/images.yml@refs/tags/v<version> \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
+
+- **Pinned by digest**: the release's docker-compose.yml names each image by its sha256 digest (not `:latest`); the
+  Dockerfiles name their base images by digest; the workflows name every action by its commit SHA; the Python
+  packages are locked with their hashes (`docker/engine-requirements.txt`, `backtester/requirements.txt`; pip
+  `--require-hashes`); the Tailscale / cloudflared downloads are checked against their sha256. Dependabot proposes
+  the updates.
+- **Reproducible**: build the same tag yourself and you get the same image digests. The build uses the commit's
+  time for every file (`SOURCE_DATE_EPOCH`), no package index at build time other than the hashed locks, and no
+  `apt-get upgrade` (the base image's digest carries Debian's fixes):
+
+  ```sh
+  git clone https://github.com/kairocrafthq/charts-engine && cd charts-engine && git checkout v<version>
+  docker buildx create --name repro --driver docker-container
+  export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+  docker buildx build --builder repro --platform linux/amd64 -f docker/engine.Dockerfile \
+    --build-arg SOURCE_DATE_EPOCH --output type=oci,dest=engine.tar,rewrite-timestamp=true \
+    --metadata-file engine.json .
+  grep containerimage.digest engine.json
+  docker buildx imagetools inspect ghcr.io/kairocrafthq/charts-engine:<version>   # the linux/amd64 digest: the same
+  ```
+
 **Hardening** (the defaults of `deploy/docker-compose.yml` and the commands above): every container runs as an
 unprivileged user, with a read-only file system, no Linux capabilities and `no-new-privileges`; the engine writes
 only to its volume and `/tmp`; the jsworker has no network; pip and npm are removed from the images (not needed to
-run); the Debian packages are upgraded at build time.
+run). The passwords and API keys you enter are encrypted with Fernet (`engine/secretbox.py`) with `SECRET_KEY`,
+which is kept in `.env`, not in the data volume: a copy of the volume alone does not reveal them. Give the
+ClickHouse servers you add as data sources a **read-only user**: the engine only reads them, and its page warns when
+the user can write. (The engine's own ClickHouse, where the collector stores history, needs a user that writes.)
 
 **The scans** ([`trivy.yml`](.github/workflows/trivy.yml), [`malware.yml`](.github/workflows/malware.yml),
 [`codeql.yml`](.github/workflows/codeql.yml), [`bandit.yml`](.github/workflows/bandit.yml),
@@ -315,7 +384,7 @@ has a fix.
 What the findings are:
 
 - **Vulnerabilities without a fix** (HIGH / MEDIUM / LOW): in Debian 13's own packages (glibc, OpenSSL, util-linux …)
-  for which Debian has not released a fix yet; the daily build picks fixes up as they come. The only ones with a fix
+  for which Debian has not released a fix yet; a new base image digest brings them (Dependabot proposes it weekly; the daily scan shows what is open). The only ones with a fix
   elsewhere are in the Go standard library inside the `tailscale` / `cloudflared` binaries (we ship their latest
   releases; the fix comes with their next one). They run only if you turn on that access mode.
 - **GuardDog** is a heuristic: it flags capabilities and patterns, not proven malware. On our code it flags: reading
@@ -344,10 +413,20 @@ private reporting). Please do not open a public issue for it.
 
 ## Access from other devices
 
-Optional, on the engine's page (*Access from other devices*): Tailscale Funnel (an auth key), Cloudflare Tunnel (a
-tunnel token and its public hostname, service `http://localhost:8080`) or the engine's own address. The engine runs
-`tailscaled` / `cloudflared` itself (in its image), reports the address to your account and shows it as a QR code
-that opens the app on your phone with this engine.
+Optional, on the engine's page (*Access from other devices*):
+
+- **Tailscale (your devices only)**, recommended: an auth key; the engine is reachable at
+  `https://<name>.<tailnet>.ts.net` only from your devices signed in to your tailnet (install Tailscale on the phone
+  too). It is not published on the internet: the engine never turns on Tailscale Funnel (an engine from before
+  2026-12-09 that had Funnel on turns it off).
+- **Cloudflare Tunnel**: a tunnel token and its public hostname (service `http://localhost:8080`). The name is
+  public: anyone can reach the engine's page, and the engine answers only requests with your account's tokens. Put
+  [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) in front of it to limit who
+  reaches it at all.
+- **Its own address**: a server of yours (the `caddy` profile) or your own reverse proxy.
+
+The engine runs `tailscaled` / `cloudflared` itself (in its image, in user space, no capabilities), reports the
+address to your account and shows it as a QR code that opens the app on your phone with this engine.
 
 ## Market data
 
@@ -377,9 +456,9 @@ The other markets have the same tables in their own databases, each with its own
 
 ## Development
 
-Python 3.12+ and Node 22+. The engine itself uses only the standard library; the collector's CCXT and Yahoo plugins
-need the packages of `docker/engine-requirements.txt` / `engine-nodeps-requirements.txt`, the backtester those of
-`backtester/requirements.txt`.
+Python 3.12+ and Node 22+. The engine needs `cryptography` (its stored secrets); the collector's CCXT and Yahoo
+plugins the other packages of `docker/engine-requirements.txt` / `engine-nodeps-requirements.txt` (locks made from
+the `.in` files with `uv pip compile … --generate-hashes`), the backtester those of `backtester/requirements.txt`.
 
 ```sh
 python3 -m unittest discover -s tests -t .      # unit tests

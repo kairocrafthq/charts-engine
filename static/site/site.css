@@ -175,6 +175,7 @@ code { font-family: var(--mono); font-size: 0.9em; background: var(--surface); p
 .ds-tables { border-collapse: collapse; width: 100%; margin: 6px 0; }
 .ds-tables th, .ds-tables td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
 .ok-box { color: var(--up); }
+.warn-box { color: #f7a600; margin-top: 4px; }
 .err-box { color: var(--down); }
 .up { color: var(--up); }
 .down { color: var(--down); }

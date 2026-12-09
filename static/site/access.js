@@ -1,5 +1,5 @@
 // Access from other devices (roadmap 25.13, engine/access.py) on the engine's own page: this computer only, Tailscale
-// Funnel, Cloudflare Tunnel or the engine's own address; the address as a QR code that opens the app on a phone with
+// (your tailnet only), Cloudflare Tunnel or the engine's own address; the address as a QR code that opens the app on a phone with
 // this engine set (the app takes only an address one of the account's engines reported).
 import { el, toast } from './datasources.js';
 import { qrSvg } from '../js/qr.js';
@@ -9,7 +9,7 @@ export function accessPanel(body, api) {
   let form = null, timer;
   const MODES = [
     ['local', 'This computer only', 'http://localhost on this machine. Enough for everything here; on other devices the app works without the engine\'s features (screener, backtests, its history).'],
-    ['tailscale', 'Tailscale Funnel', 'No domain, no open port: a public https://<name>.<tailnet>.ts.net address. Make an auth key in Tailscale (Settings → Keys) and allow Funnel in the tailnet\'s policy.'],
+    ['tailscale', 'Tailscale (your devices only)', 'No domain, no open port, not on the internet: https://<name>.<tailnet>.ts.net reaches the engine only from your devices signed in to your tailnet (install Tailscale on the phone too). Make an auth key in Tailscale (Settings → Keys) and turn on HTTPS certificates (DNS settings).'],
     ['cloudflare', 'Cloudflare Tunnel', 'Your domain on Cloudflare, no open port: create a tunnel (Zero Trust → Networks → Tunnels), add a public hostname with the service http://localhost:8080, paste its token.'],
     ['url', 'Its own address', 'A VPS with a domain (the caddy profile) or your own reverse proxy: enter the https address.'],
   ];

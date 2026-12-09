@@ -146,6 +146,8 @@ export function datasourceEditor(body, api) {
         const r = await api.test(conn());
         status.innerHTML = '';
         status.append(el('div', { class: 'ok-box' }, `✓ Connected · ClickHouse ${r.version} · ${r.databases.length} databases`));
+        // a data source only reads (not the engine's own ClickHouse, where the collector writes)
+        if (r.can_write) status.append(el('div', { class: 'warn-box', 'data-testid': 'ds-can-write' }, 'This user can also write to this ClickHouse. A data source only reads: a read-only user (readonly = 1, or SELECT grants only) limits the harm if its password leaks.'));
         const cur = f.database.value;
         f.database.innerHTML = '';
         f.database.append(el('option', { value: '' }, '— select —'), ...r.databases.map(x => el('option', { value: x }, x)));

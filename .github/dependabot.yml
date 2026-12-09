@@ -1,0 +1,20 @@
+# Keeps the pinned versions current (each as a pull request, checked by the security workflows):
+# the GitHub Actions (pinned by commit SHA), the base images (pinned by digest: a new digest brings Debian's
+# security fixes) and the Python locks.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /docker
+    schedule: { interval: weekly }
+  - package-ecosystem: pip
+    directory: /docker
+    schedule: { interval: weekly }
+  - package-ecosystem: pip
+    directory: /backtester
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose   # ClickHouse, Caddy, Tailscale, cloudflared in deploy/ (tag@digest)
+    directory: /deploy
+    schedule: { interval: weekly }

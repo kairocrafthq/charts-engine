@@ -1,15 +1,16 @@
 # The Premium plan's User Engine.
 #
-#   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh      # or: copy this folder, then
-#   cp .env.example .env && docker compose --profile clickhouse up -d
+# Installed by the release's install.sh (README.md "Install"): the release's copy of this file names every image by
+# its sha256 digest. By hand: cp .env.example .env (CH_PASSWORD, SETUP_TOKEN, SECRET_KEY) &&
+#   docker compose --profile clickhouse up -d
 #
 # Then open http://localhost:8090/setup and pair it with a code from the app (user menu → User Engine… → Pairing code).
-# Update: docker compose pull && docker compose up -d.
+# Update: the newer release's install.sh.
 #
 # Profiles (COMPOSE_PROFILES in .env):
 #   clickhouse   the bundled ClickHouse for the market history (leave it out to use your own: CH_URL in .env)
 #   caddy        a VPS with its own name: HTTPS with Let's Encrypt (ENGINE_DOMAIN; ports 80 / 443)
-#   tailscale    reach it from your devices through Tailscale (TS_AUTHKEY; Funnel for a public https name)
+#   tailscale    reach it from your devices through Tailscale (TS_AUTHKEY; your tailnet only, never public)
 #   cloudflared  reach it through a Cloudflare Tunnel (CF_TUNNEL_TOKEN; the public name is set in Cloudflare)
 name: kairocraft-engine
 
@@ -31,6 +32,10 @@ services:
       CH_PASSWORD: ${CH_PASSWORD:?set CH_PASSWORD in .env (the installer makes one)}
       CH_MARKET_DB: ${CH_MARKET_DB:-default}
       JSRUN_SOCKET: /run/jsrun/jsrun.sock
+      # encrypts the stored passwords and API keys (engine/secretbox.py); kept in .env, outside the data volume. Or a
+      # file: SECRET_KEY_FILE (e.g. a Docker secret, /run/secrets/engine_secret_key)
+      SECRET_KEY: ${SECRET_KEY:-}
+      SECRET_KEY_FILE: ${SECRET_KEY_FILE:-}
     ports:
       - "${ENGINE_BIND:-127.0.0.1}:${ENGINE_PORT:-8090}:8080"
     volumes:
@@ -75,7 +80,7 @@ services:
 
   clickhouse:
     profiles: ["clickhouse"]
-    image: clickhouse/clickhouse-server:25.8
+    image: clickhouse/clickhouse-server:25.8.33.6@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
     environment:
       CLICKHOUSE_USER: ${CH_USER:-engine}
       CLICKHOUSE_PASSWORD: ${CH_PASSWORD:?set CH_PASSWORD in .env}
@@ -93,7 +98,7 @@ services:
 
   caddy:
     profiles: ["caddy"]
-    image: caddy:2
+    image: caddy:2.10.2@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb
     environment:
       ENGINE_DOMAIN: ${ENGINE_DOMAIN:-}
       ACME_EMAIL: ${ACME_EMAIL:-}
@@ -108,7 +113,7 @@ services:
 
   tailscale:
     profiles: ["tailscale"]
-    image: tailscale/tailscale:stable
+    image: tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c
     hostname: ${TS_HOSTNAME:-kairocraft-engine}
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:-}
@@ -122,7 +127,7 @@ services:
 
   cloudflared:
     profiles: ["cloudflared"]
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:-}

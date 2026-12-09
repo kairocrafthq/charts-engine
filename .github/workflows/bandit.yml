@@ -16,8 +16,8 @@ jobs:
   bandit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
         with:
           python-version: "3.13"
       - run: pip install -q "bandit[sarif]==1.9.4"
@@ -28,7 +28,7 @@ jobs:
           bandit -r engine backtester server.py -q -f txt --exit-zero | tail -n 25 > bandit.txt
           { echo '### Bandit'; echo '```'; cat bandit.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           bandit -r engine backtester server.py -q -lll -iii
-      - uses: github/codeql-action/upload-sarif@v4
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3   # v4.39.6
         if: always()
         with:
           sarif_file: bandit.sarif

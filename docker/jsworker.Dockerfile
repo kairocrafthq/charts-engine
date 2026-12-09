@@ -1,10 +1,12 @@
 # Indicator worker: runs user-written indicator code (ChartScript) for alerts.
 # Started with network_mode: none, read-only root, no capabilities, as nobody (deploy/docker-compose.yml).
 # Reached by the engine only through a Unix socket on the shared "jsrun" volume.
-FROM node:26.13.1-slim
+FROM node:26.13.1-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
 
-# the base image's Debian packages with their security fixes (Trivy: .github/workflows/security.yml)
-RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+# Reproducible (README.md "Verify the images"): the base by its digest (Dependabot moves it to each rebuild of the
+# official image, which carries Debian's security fixes), files dated
+# SOURCE_DATE_EPOCH (the commit's time)
+ARG SOURCE_DATE_EPOCH
 
 WORKDIR /app
 COPY package.json ./

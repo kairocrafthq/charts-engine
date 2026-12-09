@@ -1,104 +1,160 @@
 #!/bin/sh
-# Installs the Premium plan's User Engine with Docker.
+# Installs or updates the Premium plan's User Engine with Docker, from its GitHub release.
 #
-#   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+# Recommended: download, check its signature, then run it (README.md "Install"):
+#   curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/latest/download/install.sh
+#   gh attestation verify install.sh --repo kairocrafthq/charts-engine
+#   sh install.sh
 #
-# A VPS with its own name (HTTPS by Let's Encrypt; the name's DNS must point at this machine, ports 80 / 443 open):
-#   curl -fsSL https://charts.kairocraft.io/install-engine.sh | ENGINE_DOMAIN=engine.example.com ACME_EMAIL=you@example.com sh
+# What it does: downloads the files of ITS release (docker-compose.yml with every image pinned by its sha256 digest,
+# Caddyfile, …) from the same GitHub release, checks them against the sha256 written into this script when the
+# release was made (and their signature when cosign is installed), writes .env once (random passwords, the key of
+# stored secrets), starts the engine and prints the setup link. Running it again keeps .env, the pairing and the data.
 #
-# Settings (environment): ENGINE_DIR (default ~/kairocraft-engine), VERSION (latest), ENGINE_DOMAIN, ACME_EMAIL,
-# ENGINE_BIND (127.0.0.1; 0.0.0.0 for the local network), ENGINE_PORT (8090), CH_URL / CH_USER / CH_PASSWORD (your own
-# ClickHouse instead of the bundled one), INSTALL_DOCKER=1 (install Docker when missing, Linux, as root).
-# Running it again keeps .env (and the pairing, the data) and updates the files and the images.
+# Settings (environment): ENGINE_DIR (default ~/kairocraft-engine), ENGINE_DOMAIN + ACME_EMAIL (a server with its own
+# name: HTTPS by Let's Encrypt), ENGINE_BIND (127.0.0.1; 0.0.0.0 for the local network), ENGINE_PORT (8090),
+# CH_URL / CH_USER / CH_PASSWORD (your own ClickHouse instead of the bundled one).
+#
+# Everything runs inside main(), called on the last line: a download cut short runs nothing.
 set -eu
 
-BASE="${ENGINE_BASE_URL:-https://charts.kairocraft.io}"
-DIR="${ENGINE_DIR:-$HOME/kairocraft-engine}"
-VERSION_GIVEN="${VERSION:-}"
-VERSION="${VERSION:-latest}"
+# written by .github/workflows/images.yml into the release's copy of this file
+REPO="@REPO@"
+RELEASE="@VERSION@"
+BUNDLE_SHA256="@BUNDLE_SHA256@"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# ---- Docker
-if ! command -v docker >/dev/null 2>&1; then
-  if [ "${INSTALL_DOCKER:-0}" = "1" ] && [ "$(uname -s)" = "Linux" ] && [ "$(id -u)" = "0" ]; then
-    say "Installing Docker (get.docker.com)…"
-    curl -fsSL https://get.docker.com | sh
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+rand() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c "${1:-32}"; }
+
+main() {
+  command -v curl >/dev/null 2>&1 || die "curl is missing"
+  case "$REPO" in
+    @*)   # the repository's copy (not a release's): the release named by VERSION (or the latest), checked against
+          # that release's SHA256SUMS only. The release's own install.sh carries the sha256 itself.
+      REPO="kairocrafthq/charts-engine"
+      RELEASE="${VERSION:-$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)}"
+      RELEASE="${RELEASE#v}"
+      [ -n "$RELEASE" ] || die "no release of $REPO found"
+      BUNDLE_SHA256=""
+      say "Note: this is the repository's copy of the installer; the release's install.sh is pinned and signed."
+      ;;
+    *)
+      if [ -n "${VERSION:-}" ] && [ "${VERSION#v}" != "$RELEASE" ]; then
+        die "this installer installs version $RELEASE; for $VERSION download that release's install.sh"
+      fi
+      ;;
+  esac
+  DIR="${ENGINE_DIR:-$HOME/kairocraft-engine}"
+  URL="https://github.com/$REPO/releases/download/v$RELEASE"
+  if [ -n "${ENGINE_RELEASE_URL:-}" ]; then   # a copy of the release's files elsewhere (tests): the sha256 still applies
+    URL="$ENGINE_RELEASE_URL"
+    say "Note: the release's files from $URL, not GitHub."
+  fi
+  BUNDLE="kairocraft-engine-$RELEASE.tar.gz"
+
+  # ---- Docker
+  command -v docker >/dev/null 2>&1 || die "Docker is not installed. Install Docker Desktop (Windows, macOS) or Docker Engine (Linux: docs.docker.com/engine/install), then run this again."
+  docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is missing (docker compose …)."
+  docker info >/dev/null 2>&1 || die "Docker is not running, or this user may not use it (add it to the docker group, or use sudo)."
+
+  # ---- the release's files, checked
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT INT TERM
+  say "Downloading the User Engine $RELEASE from github.com/$REPO …"
+  curl -fsSL "$URL/$BUNDLE" -o "$tmp/$BUNDLE" || die "could not download $URL/$BUNDLE"
+  if [ -z "$BUNDLE_SHA256" ]; then
+    curl -fsSL "$URL/SHA256SUMS" -o "$tmp/SHA256SUMS" || die "could not download $URL/SHA256SUMS"
+    BUNDLE_SHA256=$(grep " $BUNDLE\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)
+  fi
+  got=$(sha256 "$tmp/$BUNDLE")
+  [ -n "$BUNDLE_SHA256" ] && [ "$got" = "$BUNDLE_SHA256" ] || die "$BUNDLE: sha256 $got is not the release's ($BUNDLE_SHA256): not installing"
+  say "  sha256 checked: $got"
+  if command -v cosign >/dev/null 2>&1; then   # the signature of GitHub's build of this release (Sigstore)
+    curl -fsSL "$URL/$BUNDLE.sigstore.json" -o "$tmp/sig.json" || die "could not download the signature"
+    cosign verify-blob --bundle "$tmp/sig.json" \
+      --certificate-identity "https://github.com/$REPO/.github/workflows/images.yml@refs/tags/v$RELEASE" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com "$tmp/$BUNDLE" >/dev/null 2>&1 \
+      || die "$BUNDLE: the signature does not match the release build: not installing"
+    say "  signature checked (cosign): built by github.com/$REPO for v$RELEASE"
+  fi
+  mkdir -p "$DIR"
+  tar -xzf "$tmp/$BUNDLE" -C "$tmp"
+  for f in docker-compose.yml Caddyfile tailscale-serve.json .env.example; do
+    cp "$tmp/kairocraft-engine/$f" "$DIR/$f"
+  done
+  cd "$DIR"
+
+  # ---- .env: made once, kept on updates
+  if [ ! -f .env ]; then
+    profiles=""
+    [ -z "${CH_URL:-}" ] && profiles="clickhouse"
+    [ -n "${ENGINE_DOMAIN:-}" ] && profiles="${profiles:+$profiles,}caddy"
+    {
+      echo "# written by install.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ); see .env.example"
+      echo "VERSION=$RELEASE"
+      echo "COMPOSE_PROFILES=$profiles"
+      echo "CLOUD_URL=${CLOUD_URL:-https://api.charts.kairocraft.io}"
+      echo "ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-https://charts.kairocraft.io}"
+      echo "CLOUD_PUBLIC_URL=${CLOUD_PUBLIC_URL:-https://charts.kairocraft.io}"
+      echo "CH_URL=${CH_URL:-http://clickhouse:8123}"
+      echo "CH_USER=${CH_USER:-engine}"
+      echo "CH_PASSWORD=${CH_PASSWORD:-$(rand)}"
+      echo "SETUP_TOKEN=$(rand)"
+      echo "# encrypts the stored passwords and API keys; kept here, outside the engine's data volume"
+      echo "SECRET_KEY=$(rand 64)"
+      echo "ENGINE_BIND=${ENGINE_BIND:-127.0.0.1}"
+      echo "ENGINE_PORT=${ENGINE_PORT:-8090}"
+      [ -n "${ENGINE_DOMAIN:-}" ] && echo "ENGINE_DOMAIN=$ENGINE_DOMAIN"
+      [ -n "${ACME_EMAIL:-}" ] && echo "ACME_EMAIL=$ACME_EMAIL"
+      true
+    } > .env
+    chmod 600 .env
+    say "Wrote $DIR/.env"
   else
-    die "Docker is not installed. Install Docker Desktop (Windows, macOS) or Docker Engine (Linux), or run this as root with INSTALL_DOCKER=1."
+    sed "s/^VERSION=.*/VERSION=$RELEASE/" .env > .env.new && cat .env.new > .env && rm -f .env.new
+    if ! grep -q '^SECRET_KEY=.' .env; then
+      # an older engine kept the key in its data volume: it moves here (the engine re-encrypts and deletes the old)
+      old=$(docker compose run --rm --no-deps --user 0 --entrypoint cat engine /data/secret.key 2>/dev/null | tr -d '\r\n' || true)
+      { echo "# encrypts the stored passwords and API keys; kept here, outside the engine's data volume"
+        echo "SECRET_KEY=${old:-$(rand 64)}"; } >> .env
+      say "Added SECRET_KEY to $DIR/.env${old:+ (moved from the data volume)}"
+    fi
+    say "Kept $DIR/.env"
   fi
-fi
-docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is missing (docker compose …)."
-docker info >/dev/null 2>&1 || die "Docker is not running, or this user may not use it (add it to the docker group, or use sudo)."
 
-# ---- the files
-mkdir -p "$DIR"
-cd "$DIR"
-for f in docker-compose.yml Caddyfile tailscale-serve.json .env.example; do
-  curl -fsSL "$BASE/engine/$f" -o "$f.new" || die "could not download $BASE/engine/$f"
-  mv "$f.new" "$f"
-done
+  # ---- start
+  say "Starting the User Engine $RELEASE…"
+  if [ "${ENGINE_NO_PULL:-0}" != "1" ]; then docker compose pull -q; fi   # ENGINE_NO_PULL=1: images already here (tests)
+  # the engine runs as user 10001 since 2026-12: an older installation's data volume (made as root) is handed over once
+  docker compose run --rm --no-deps --user 0 --entrypoint chown engine -R 10001:10001 /data >/dev/null 2>&1 || true
+  docker compose up -d   # pulls only what is missing
 
-# ---- .env: made once, kept on updates
-rand() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 32; }
-if [ ! -f .env ]; then
-  profiles=""
-  [ -z "${CH_URL:-}" ] && profiles="clickhouse"
-  if [ -n "${ENGINE_DOMAIN:-}" ]; then
-    profiles="${profiles:+$profiles,}caddy"
+  port=$(sed -n 's/^ENGINE_PORT=//p' .env); port=${port:-8090}
+  i=0
+  until curl -fsS "http://127.0.0.1:$port/api/version" >/dev/null 2>&1; do
+    i=$((i + 1)); [ $i -gt 60 ] && die "the engine did not start; see: cd $DIR && docker compose logs engine"
+    sleep 2
+  done
+
+  domain=$(sed -n 's/^ENGINE_DOMAIN=//p' .env)
+  token=$(sed -n 's/^SETUP_TOKEN=//p' .env)
+  say ""
+  say "The User Engine $RELEASE is running."
+  if [ -n "$domain" ]; then
+    say "  Setup:    https://$domain/setup?token=$token  (pair it with a code from the app: user menu → User Engine… → Pairing code)"
+    say "  Address:  https://$domain  (enter it in the app's User Engine… dialog)"
+  else
+    say "  Setup:    http://localhost:$port/setup?token=$token  (pair it with a code from the app: user menu → User Engine… → Pairing code)"
+    say "  Address:  http://localhost:$port  (enter it in the app's User Engine… dialog)"
   fi
-  {
-    echo "# written by install.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ); see .env.example"
-    echo "VERSION=$VERSION"
-    echo "COMPOSE_PROFILES=$profiles"
-    echo "CLOUD_URL=${CLOUD_URL:-https://api.charts.kairocraft.io}"
-    echo "ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-https://charts.kairocraft.io}"
-    echo "CLOUD_PUBLIC_URL=${CLOUD_PUBLIC_URL:-https://charts.kairocraft.io}"
-    echo "CH_URL=${CH_URL:-http://clickhouse:8123}"
-    echo "CH_USER=${CH_USER:-engine}"
-    echo "CH_PASSWORD=${CH_PASSWORD:-$(rand)}"
-    echo "SETUP_TOKEN=$(rand)"
-    echo "ENGINE_BIND=${ENGINE_BIND:-127.0.0.1}"
-    echo "ENGINE_PORT=${ENGINE_PORT:-8090}"
-    [ -n "${ENGINE_DOMAIN:-}" ] && echo "ENGINE_DOMAIN=$ENGINE_DOMAIN"
-    [ -n "${ACME_EMAIL:-}" ] && echo "ACME_EMAIL=$ACME_EMAIL"
-    [ -n "${IMAGE_PREFIX:-}" ] && echo "IMAGE_PREFIX=$IMAGE_PREFIX"
-  } > .env
-  chmod 600 .env
-  say "Wrote $DIR/.env"
-else
-  # an update: the requested version only
-  if [ -n "$VERSION_GIVEN" ]; then
-    sed -i.bak "s/^VERSION=.*/VERSION=$VERSION/" .env && rm -f .env.bak
-  fi
-  say "Kept $DIR/.env"
-fi
+  say "  Update:   download and run the newer release's install.sh (README.md)"
+}
 
-# ---- start
-say "Starting the User Engine (version $VERSION)…"
-if [ "${ENGINE_NO_PULL:-0}" = "1" ]; then UP_PULL="--pull missing"; else docker compose pull -q; UP_PULL=""; fi
-# the engine runs as user 10001 since 0.9: an older installation's data volume (made as root) is handed over once
-docker compose run --rm --no-deps --user 0 --entrypoint chown engine -R 10001:10001 /data >/dev/null 2>&1 || true
-# shellcheck disable=SC2086
-docker compose up -d $UP_PULL
-
-port=$(sed -n 's/^ENGINE_PORT=//p' .env); port=${port:-8090}
-i=0
-until curl -fsS "http://127.0.0.1:$port/api/version" >/dev/null 2>&1; do
-  i=$((i + 1)); [ $i -gt 60 ] && die "the engine did not start; see: cd $DIR && docker compose logs engine"
-  sleep 2
-done
-
-domain=$(sed -n 's/^ENGINE_DOMAIN=//p' .env)
-token=$(sed -n 's/^SETUP_TOKEN=//p' .env)
-say ""
-say "The User Engine is running."
-if [ -n "$domain" ]; then
-  say "  Setup:    https://$domain/setup?token=$token  (pair it with a code from the app: user menu → User Engine… → Pairing code)"
-  say "  Address:  https://$domain  (enter it in the app's User Engine… dialog)"
-else
-  say "  Setup:    http://localhost:$port/setup?token=$token  (pair it with a code from the app: user menu → User Engine… → Pairing code)"
-  say "  Address:  http://localhost:$port  (enter it in the app's User Engine… dialog)"
-fi
-say "  Update:   cd $DIR && docker compose pull && docker compose up -d   (or run this installer again)"
+main "$@"

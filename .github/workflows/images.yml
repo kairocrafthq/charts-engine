@@ -1,61 +1,157 @@
-# Release images: on a version tag (v1.2.3) build engine, jsworker and backtester for amd64 and arm64 and push them as
-# <prefix>-<name>:<version> and :latest. IMAGE_PREFIX (repository variable) defaults to ghcr.io/<owner>/charts.
+# Release, on a version tag (v1.2.3). Everything it publishes can be checked (README.md "Verify the images"):
+#
+#  1. the tests;
+#  2. the three images for amd64 and arm64, built reproducibly (SOURCE_DATE_EPOCH = the commit's time, timestamps
+#     rewritten: building the same commit yourself gives the same digests), pushed as <prefix>-<name>:<version> and
+#     :latest, each with
+#       - GitHub's build provenance (SLSA, signed; `gh attestation verify oci://…@sha256:… --repo <this repo>`),
+#       - a keyless cosign signature (Sigstore; `cosign verify … --certificate-identity …images.yml@refs/tags/v…`);
+#  3. the installer's release: kairocraft-engine-<version>.tar.gz (deploy/ with every image pinned by its digest),
+#     install.sh with that file's sha256 written in, SHA256SUMS; each with provenance and a cosign signature bundle.
+#
+# IMAGE_PREFIX (repository variable) defaults to ghcr.io/<owner>/charts.
 name: images
 on:
   push:
     tags: ["v*.*.*"]
-  workflow_dispatch:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
         with:
           python-version: "3.13"
+      - run: pip install -q "cryptography==50.0.2"
       - run: python3 -m unittest discover -s tests -t .
 
   build:
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write          # Sigstore (cosign) and the provenance's signature
+      attestations: write
     strategy:
       matrix:
         image: [engine, jsworker, backtester]
     steps:
-      - uses: actions/checkout@v4
-      - name: version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - name: version, the commit's time
         id: v
         run: |
           tag="${GITHUB_REF_NAME#v}"
           pkg=$(python3 -c 'import json;print(json.load(open("package.json"))["version"])')
-          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "$tag" != "$pkg" ]; then
-            echo "tag v$tag does not match package.json $pkg" >&2; exit 1
-          fi
+          if [ "$tag" != "$pkg" ]; then echo "tag v$tag does not match package.json $pkg" >&2; exit 1; fi
           echo "version=$pkg" >> "$GITHUB_OUTPUT"
           prefix="${{ vars.IMAGE_PREFIX }}"
-          echo "prefix=${prefix:-ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts}" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+          echo "name=${prefix:-ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts}-${{ matrix.image }}" >> "$GITHUB_OUTPUT"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1   # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069   # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550   # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - name: build and push (reproducible)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
         with:
           context: .
           file: docker/${{ matrix.image }}.Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
+          build-args: SOURCE_DATE_EPOCH=${{ env.SOURCE_DATE_EPOCH }}
+          # BuildKit's own attestations carry the build's time: off, the provenance below is GitHub's (separate)
+          provenance: false
+          sbom: false
+          outputs: type=image,push=true,rewrite-timestamp=true
           tags: |
-            ${{ steps.v.outputs.prefix }}-${{ matrix.image }}:${{ steps.v.outputs.version }}
-            ${{ steps.v.outputs.prefix }}-${{ matrix.image }}:latest
+            ${{ steps.v.outputs.name }}:${{ steps.v.outputs.version }}
+            ${{ steps.v.outputs.name }}:latest
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.v.outputs.version }}
             org.opencontainers.image.licenses=Elastic-2.0
+      - name: build provenance (GitHub, SLSA)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8   # v4.2.2
+        with:
+          subject-name: ${{ steps.v.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab   # v4.1.4
+      - name: cosign signature (keyless)
+        run: cosign sign --yes "${{ steps.v.outputs.name }}@${{ steps.build.outputs.digest }}"
+      - name: the digest, for the release
+        run: |
+          mkdir -p digests
+          echo "${{ steps.v.outputs.name }}@${{ steps.build.outputs.digest }}" > "digests/${{ matrix.image }}"
+          echo "${{ matrix.image }}: ${{ steps.v.outputs.name }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}
+          path: digests/${{ matrix.image }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # the GitHub release
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333   # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - name: the release's files
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          v="${GITHUB_REF_NAME#v}"
+          python3 tools/release_bundle.py --version "$v" --repo "$GITHUB_REPOSITORY" \
+            --image "engine=$(cat digests/engine)" --image "jsworker=$(cat digests/jsworker)" \
+            --image "backtester=$(cat digests/backtester)" --out dist
+      - name: build provenance (GitHub, SLSA)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8   # v4.2.2
+        with:
+          subject-path: "dist/*"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab   # v4.1.4
+      - name: cosign signatures (keyless)
+        run: |
+          for f in dist/install.sh dist/kairocraft-engine-*.tar.gz dist/SHA256SUMS; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          {
+            echo "The User Engine $v. Install or update: README.md \"Install\". Check before running:"
+            echo
+            echo '```sh'
+            echo "curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/v$v/install.sh"
+            echo "gh attestation verify install.sh --repo $GITHUB_REPOSITORY"
+            echo "sh install.sh"
+            echo '```'
+            echo
+            echo "Images (pinned by digest in the release's docker-compose.yml):"
+            echo
+            for i in engine jsworker backtester; do echo "- \`$(cat "digests/$i")\`"; done
+            echo
+            echo "SHA256SUMS:"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "User Engine $v" --notes-file notes.md

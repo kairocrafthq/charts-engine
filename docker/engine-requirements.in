@@ -1,0 +1,20 @@
+# The engine image's Python packages, as ranges. The image installs the lock made from this file,
+# docker/engine-requirements.txt (exact versions and their hashes, amd64 and arm64):
+#   uv pip compile docker/engine-requirements.in --python-version 3.15 --generate-hashes --universal --no-header \
+#     --only-binary :all: -o docker/engine-requirements.txt
+# Checked by .github/workflows/malware.yml and trivy.yml.
+#
+# the stored passwords and API keys (engine/secretbox.py: Fernet); also the CCXT plugin's
+cryptography>=50,<51
+#
+# the collector's CCXT plugin: its synchronous part (installed without its async dependencies: engine-nodeps-requirements.txt)
+requests>=2.32,<3
+certifi
+typing_extensions
+# the collector's Yahoo Finance plugin (unofficial, personal use)
+yfinance==1.8.0
+# versions with the fixes of known vulnerabilities (Trivy)
+urllib3>=2.8.0
+msgpack>=1.2.3
+setuptools>=84.1.0
+idna>=3.15

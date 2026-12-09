@@ -2,8 +2,9 @@
 this computer, set on its own page. Modes:
 
   local        this computer only (http://localhost:<port>): nothing runs
-  tailscale    Tailscale Funnel: tailscaled (userspace networking) logs in with an auth key, Funnel publishes the
-               engine at https://<hostname>.<tailnet>.ts.net (the certificate is Tailscale's)
+  tailscale    Tailscale (your devices only): tailscaled (userspace networking) logs in with an auth key and Serve
+               offers the engine at https://<hostname>.<tailnet>.ts.net to the devices of your tailnet only (the
+               certificate is Tailscale's). Never Funnel: the engine is not published on the internet.
   cloudflare   Cloudflare Tunnel: cloudflared runs the tunnel of a token; its public hostname (set in Cloudflare,
                service http://localhost:8080) is entered here
   url          the engine's own address (a VPS with Caddy, a reverse proxy): only reported
@@ -197,7 +198,7 @@ def _ts(args: list[str], timeout: float = 60) -> tuple[int, str]:
 
 
 def _tailscale(s: dict) -> None:
-    """tailscaled running, logged in, Funnel on the engine's port; the ts.net address read back."""
+    """tailscaled running, logged in, Serve (tailnet only) on the engine's port; the ts.net address read back."""
     d = _ts_dir()
     if "tailscaled" not in _procs or _procs["tailscaled"].poll() is not None:
         _spawn("tailscaled", [_bin("tailscaled"), "--tun=userspace-networking", f"--statedir={d}",
@@ -225,12 +226,16 @@ def _tailscale(s: dict) -> None:
     name = ((js.get("Self") or {}).get("DNSName") or "").rstrip(".")
     if not name:
         raise RuntimeError("Tailscale has no machine name yet")
-    code, out = _ts(["funnel", "status", "--json"], 15)
+    code, out = _ts(["serve", "status", "--json"], 15)
+    if "AllowFunnel" in out:   # an engine before 2026-12-09 published itself with Funnel: off, only the tailnet now
+        code, msg = _ts(["serve", "reset"], 15)
+        _note(f"tailscale serve reset (Funnel off): {msg or code}")
+        out = ""
     if f"{name}:443" not in out:
-        code, out = _ts(["funnel", "--bg", "--yes", str(PORT)], 30)
-        _note(f"tailscale funnel: {out}")
+        code, out = _ts(["serve", "--bg", "--yes", "--https=443", f"http://127.0.0.1:{PORT}"], 30)
+        _note(f"tailscale serve: {out}")
         if code != 0:
-            raise RuntimeError(out.splitlines()[-1] if out else "tailscale funnel failed (is Funnel allowed in the tailnet's policy?)")
+            raise RuntimeError(out.splitlines()[-1] if out else "tailscale serve failed (is HTTPS on in the tailnet's DNS settings?)")
     with _lock:
         _st.update(state="on", error="", url=f"https://{name}")
 
