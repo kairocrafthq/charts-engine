@@ -22,21 +22,103 @@ version and a machine fingerprint (a hash). Market data stays on your machine.
 
 ## Install
 
-You need Docker (with Compose v2) and a Premium plan. Three ways, all with the same images and the same hardening:
+You need a Premium plan (or its trial) and a computer with Docker: 2 CPU cores, 4 GB RAM, and disk for the history
+(about 1 GB per year of 1m bars for 50 symbols). The images are built for Intel / AMD (amd64) and ARM (arm64, e.g.
+Apple Silicon), and run the same on every system below.
 
-### 1. The installer (recommended)
+Pick your system; every way ends with a **setup link**. [After installing](#after-installing-all-systems) is the
+same for all.
+
+### Linux
+
+1. Install Docker Engine (Ubuntu, Debian, Fedora …: [docs.docker.com/engine/install](https://docs.docker.com/engine/install/)),
+   or let the installer do it: run it as root with `INSTALL_DOCKER=1`.
+2. Let your user run Docker without `sudo` (log out and in afterwards), or run the installer with `sudo`:
+
+   ```sh
+   sudo usermod -aG docker "$USER"
+   ```
+
+3. Run the installer:
+
+   ```sh
+   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+   ```
+
+The engine's files go to `~/kairocraft-engine`. On a server (a VPS) with a domain name, add HTTPS with Let's
+Encrypt:
 
 ```sh
-curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+curl -fsSL https://charts.kairocraft.io/install-engine.sh | ENGINE_DOMAIN=engine.example.com ACME_EMAIL=you@example.com sh
 ```
 
-Read it first if you like: it is [`deploy/install.sh`](deploy/install.sh) in this repository. It writes the files of
-`deploy/` to `~/kairocraft-engine` (`.env` with a random ClickHouse password and a setup token), pulls the images,
-starts them and prints a setup link. Open it, make a pairing code in the app (user menu → User Engine… → Pairing
-code) and enter it: the engine is paired with your account and gets its licence. Running the installer again
-updates the engine and keeps `.env`.
+### macOS
 
-### 2. Docker Compose by hand
+1. Install [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) (Apple Silicon or
+   Intel) and start it: wait until its whale icon in the menu bar says *Docker Desktop is running*.
+2. Open **Terminal** (Applications → Utilities) and run the installer:
+
+   ```sh
+   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+   ```
+
+The engine's files go to `~/kairocraft-engine` (your home folder). Docker Desktop must be running for the engine to
+run: turn on *Start Docker Desktop when you sign in* in its settings.
+
+### Windows
+
+The installer runs in WSL 2 (Linux inside Windows), which Docker Desktop uses anyway.
+
+1. Open **PowerShell as administrator** and install WSL with Ubuntu; restart when it asks:
+
+   ```powershell
+   wsl --install
+   ```
+
+2. Install [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/) with the
+   *Use WSL 2* option, and start it. In its *Settings → Resources → WSL integration*, turn on **Ubuntu**.
+3. Open **Ubuntu** from the Start menu (the first time it asks for a user name and password) and run the installer
+   there:
+
+   ```sh
+   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
+   ```
+
+The engine's files go to `~/kairocraft-engine` inside Ubuntu (in Explorer: `\\wsl$\Ubuntu\home\<you>\kairocraft-engine`).
+Open the setup link in your normal Windows browser: `localhost` reaches the engine. Docker Desktop must be running
+for the engine to run: turn on *Start Docker Desktop when you sign in to your computer* in its settings.
+
+### After installing (all systems)
+
+The installer pulls the images, starts the engine with its own ClickHouse and ends with:
+
+```
+  Setup:    http://localhost:8090/setup?token=…
+  Address:  http://localhost:8090
+```
+
+1. Open the **Setup** link in your browser.
+2. In the app, make a pairing code: user menu → *User Engine…* → *Pairing code*. Enter it on the setup page: the
+   engine is paired with your account and gets its licence.
+3. On the engine's page, start the collector if you want stored history (it is off until you accept its terms).
+
+| | Command (in the terminal, in `~/kairocraft-engine`; on Windows in Ubuntu) |
+|---|---|
+| Update | run the installer again (it keeps `.env`, the pairing and the data), or `docker compose pull && docker compose up -d` |
+| Stop / start | `docker compose stop` / `docker compose start` |
+| Logs | `docker compose logs -f engine` |
+| Remove | `docker compose down -v` (deletes the data too), delete the folder, revoke the engine in the app |
+
+The installer is [`deploy/install.sh`](deploy/install.sh) in this repository: read it before running it if you
+like. Options (environment variables before `sh`): `ENGINE_DIR`, `VERSION` (a release instead of the latest),
+`ENGINE_PORT` (8090), `ENGINE_BIND=0.0.0.0` (reachable from your local network, not only this computer), `CH_URL` /
+`CH_USER` / `CH_PASSWORD` (your own ClickHouse instead of the bundled one).
+
+## Install by hand (advanced, any system)
+
+The same images and hardening, without the installer.
+
+### Docker Compose
 
 ```sh
 git clone https://github.com/kairocrafthq/charts-engine && cd charts-engine/deploy
@@ -46,9 +128,9 @@ docker compose --profile clickhouse up -d
 
 Then open `http://localhost:8090/setup?token=<SETUP_TOKEN>`. Update: `docker compose pull && docker compose up -d`.
 
-### 3. Plain `docker run`
+### Plain `docker run`
 
-The engine is three containers: the **engine** (the API the app talks to), the **jsworker** (runs your ChartScript
+On Windows run these in Ubuntu (WSL), as above. The engine is three containers: the **engine** (the API the app talks to), the **jsworker** (runs your ChartScript
 indicators, with no network at all) and the **backtester** (screener and backtests, reached only by the engine).
 With your own ClickHouse (`CH_URL`), and `VERSION` set to `latest` or a release tag:
 
