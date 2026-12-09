@@ -21,8 +21,10 @@ PATHS = {
     "klines": ("data/futures/um/{period}/klines/{symbol}/1m/", "1m"),
     "funding": ("data/futures/um/{period}/fundingRate/{symbol}/", "fundingRate"),
     "metrics": ("data/futures/um/{period}/metrics/{symbol}/", "metrics"),
+    "trades": ("data/futures/um/{period}/aggTrades/{symbol}/", "aggTrades"),
 }
-PERIODS = {"klines": ("monthly", "daily"), "funding": ("monthly",), "metrics": ("daily",)}
+# aggTrades: daily files only (a month of a large symbol is gigabytes unzipped)
+PERIODS = {"klines": ("monthly", "daily"), "funding": ("monthly",), "metrics": ("daily",), "trades": ("daily",)}
 
 
 class VisionError(Exception):
@@ -97,6 +99,23 @@ def download(key: str) -> bytes:
     if hashlib.sha256(data).hexdigest() != want:
         raise VisionError(f"{key.rsplit('/', 1)[-1]}: checksum mismatch")
     return data
+
+
+def csv_chunks(data: bytes, size: int = 1 << 20):
+    """The zip's CSV text in chunks without its header row (newer files have one): streamed into ClickHouse."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for name in z.namelist():
+            with z.open(name) as fh:
+                first = True
+                while True:
+                    chunk = fh.read(size)
+                    if not chunk:
+                        break
+                    if first:
+                        first = False
+                        if chunk[:1].isalpha():
+                            chunk = chunk[chunk.find(b"\n") + 1:]
+                    yield chunk
 
 
 def _rows(data: bytes):

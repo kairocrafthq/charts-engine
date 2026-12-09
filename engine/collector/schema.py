@@ -20,6 +20,10 @@ TABLES = {
     # one row per symbol and minute, written once the minute is over (the streams' own aggregation)
     "liquidations_1m": "(symbol LowCardinality(String), timestamp DateTime, long_usd Float64, long_count UInt32, "
                        "short_usd Float64, short_count UInt32) ENGINE = ReplacingMergeTree ORDER BY (symbol, timestamp)",
+    # takers' volume per minute and price (aggTrades summed: buyer is taker = buy), for the symbols of the trades
+    # list: footprint on history at any timeframe / step; kept `trades_days` (a TTL, set by the collector)
+    "footprint_1m": "(symbol LowCardinality(String), timestamp DateTime, price Float64, buy Float64, sell Float64) "
+                    "ENGINE = ReplacingMergeTree PARTITION BY toYYYYMMDD(timestamp) ORDER BY (symbol, timestamp, price)",
     # every Vision file loaded (its ETag: a re-published file is loaded again)
     "collector_files": "(path String, etag String, rows UInt64, loaded_at DateTime) "
                        "ENGINE = ReplacingMergeTree(loaded_at) ORDER BY path",
@@ -30,6 +34,7 @@ DATASETS = {
     "funding": ["funding_rates"],
     "metrics": ["futures_metrics_5m"],
     "liquidations": ["liquidations_1m"],
+    "trades": ["footprint_1m"],   # only for the symbols of the trades list (large)
 }
 AGG = {"backtest_1h_klines": 3600, "backtest_4h_klines": 14400, "backtest_1d_klines": 86400}
 

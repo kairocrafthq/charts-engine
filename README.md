@@ -97,6 +97,7 @@ Your own data sources can point at other tables and columns (admin → Data sour
 | `funding_rates` | settled funding: funding_time, funding_rate, mark_price |
 | `futures_metrics_5m` | open interest (oi, oi_usd), top account / position and global long / short ratios |
 | `liquidations_1m` | per minute: long / short liquidated USD and counts |
+| `footprint_1m` | per minute and price: takers' volume bought / sold (the collector's trades, for its trades symbols): footprint on history |
 
 `live_1m_klines`, when it exists, gives the screener today's bars.
 

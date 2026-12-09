@@ -5,7 +5,7 @@ import { el, toast } from './datasources.js';
 
 export function collectorPanel(body, api) {
   body.dataset.testid = 'collector';
-  const DS = [['klines', '1m klines with taker volume (+ 1h, 4h, 1D)'], ['funding', 'Funding rates'], ['metrics', 'Open interest and long / short ratios (5m)'], ['liquidations', 'Liquidations (live only)']];
+  const DS = [['klines', '1m klines with taker volume (+ 1h, 4h, 1D)'], ['funding', 'Funding rates'], ['metrics', 'Open interest and long / short ratios (5m)'], ['liquidations', 'Liquidations (live only)'], ['trades', 'Trades: footprint on history (aggTrades of the symbols below)']];
   const fmtT = (s) => s ? new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ') : '–';
   const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`;
   const ago = (s) => s == null ? '–' : s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
@@ -33,6 +33,8 @@ export function collectorPanel(body, api) {
       symbols: el('input', { value: (s.symbols || []).join(' '), placeholder: 'BTCUSDT ETHUSDT', 'data-testid': 'col-symbols', style: { width: '260px' } }),
       live: el('input', { type: 'checkbox', checked: s.live, 'data-testid': 'col-live' }),
       ds: DS.map(([k, t]) => [k, el('input', { type: 'checkbox', checked: s.datasets.includes(k), 'data-testid': `col-ds-${k}` }), t]),
+      trades: el('input', { value: (s.trades_symbols || []).join(' '), placeholder: 'BTCUSDT ETHUSDT', 'data-testid': 'col-trades-symbols', style: { width: '260px' } }),
+      tdays: el('input', { type: 'number', min: 1, max: 365, value: s.trades_days, 'data-testid': 'col-trades-days', style: { width: '60px' } }),
       busy: el('input', { type: 'number', min: 5, max: 80, value: Math.round(s.ceiling_busy * 100), style: { width: '60px' } }),
       idle: el('input', { type: 'number', min: 5, max: 80, value: Math.round(s.ceiling_idle * 100), style: { width: '60px' } }),
     };
@@ -40,6 +42,7 @@ export function collectorPanel(body, api) {
       try {
         await api.save({ database: f.database.value, start: f.start.value, universe: f.universe.value, top_n: +f.top_n.value,
           symbols: f.symbols.value, live: f.live.checked, datasets: f.ds.filter(([, c]) => c.checked).map(([k]) => k),
+          trades_symbols: f.trades.value, trades_days: +f.tdays.value,
           ceiling_busy: +f.busy.value / 100, ceiling_idle: +f.idle.value / 100 });
         toast('Collector settings saved', 'ok'); form = null; render();
       } catch (e) { toast(e.message, 'error'); }
@@ -51,6 +54,8 @@ export function collectorPanel(body, api) {
         el('label', {}, 'Symbols'), el('div', {}, f.universe, ' ', f.top_n, ' ', f.symbols),
         el('label', {}, 'History from'), f.start,
         el('label', {}, 'Datasets'), el('div', {}, ...f.ds.map(([, c, t]) => el('label', { style: { display: 'block' } }, c, ' ', t))),
+        el('label', {}, 'Trades'), el('div', {}, f.trades, ' kept ', f.tdays, ' days',
+          el('div', { class: 'help' }, 'At most 20 symbols: BTCUSDT\'s aggTrades are 20–160 MB a day to download; stored summed per minute and price level.')),
         el('label', {}, 'Live streams'), el('label', {}, f.live, ' keep the data current from the exchange\'s streams'),
         el('label', {}, 'API share'), el('div', {}, f.busy, ' % of the IP\'s weight while the engine is in use, ', f.idle, ' % when idle')),
       save);
@@ -97,7 +102,7 @@ export function collectorPanel(body, api) {
         ` · ${st.symbols.length} symbols`),
       el('h4', {}, 'Live'),
       el('div', { class: 'col-stats', 'data-testid': 'col-live-stats' },
-        `${L.connections} connection(s), ${L.streams} streams · ${L.messages.toLocaleString()} messages · last ${L.last_message ? ago(Math.round(Date.now() / 1000) - L.last_message) + ' ago' : '–'} · ${L.bars} bars, ${L.liqs} liquidations · ${L.reconnects} reconnects`),
+        `${L.connections} connection(s), ${L.streams} streams · ${L.messages.toLocaleString()} messages · last ${L.last_message ? ago(Math.round(Date.now() / 1000) - L.last_message) + ' ago' : '–'} · ${L.bars} bars, ${L.liqs} liquidations, ${(L.trades || 0).toLocaleString()} trades · ${L.reconnects} reconnects`),
       el('h4', {}, 'API budget'),
       el('div', { class: 'col-stats', 'data-testid': 'col-budget' },
         `IP weight ${b.used} / ${b.limit} (the collector waits above ${Math.round(b.ceiling * 100)} %) · ${st.rest.calls} REST calls, ${st.rest.refused} waits`,

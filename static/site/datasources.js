@@ -34,6 +34,7 @@ const FLOW_KINDS = [
   ['metrics', 'Open interest, long / short ratios', 'futures_metrics_5m', 'symbol, timestamp, oi, oi_usd, top_account_lsr, top_position_lsr, global_lsr (5m snapshots)'],
   ['funding', 'Funding rates', 'funding_rates', 'symbol, funding_time, funding_rate, mark_price'],
   ['liq', 'Liquidations', 'liquidations_1m', 'symbol, timestamp, long_usd, long_count, short_usd, short_count (per minute)'],
+  ['footprint', 'Footprint on history (takers\' volume per minute and price)', 'footprint_1m', 'symbol, timestamp, price, buy, sell (per minute and price; the collector\'s trades)'],
 ];
 export function datasourceEditor(body, api) {
   const renderList = async () => {
@@ -191,7 +192,7 @@ export function datasourceEditor(body, api) {
       el('div', { class: 'help' }, 'Pick one table or view per timeframe; names can be typed (suggestions come from the database). Timeframes without a table (e.g. 30m, 2h, 1W) are aggregated inside ClickHouse from smaller ones. All tables use the column mapping below; a view can rename columns with AS.'),
       tablesBox, colsBox,
       el('b', { style: { display: 'block', marginTop: '14px' } }, 'Order flow / derivatives tables'),
-      el('div', { class: 'help' }, 'Used by Volume Delta / CVD on history bars, Open Interest, Long/Short Ratio, Funding Rate and Liquidations (chart, alerts, screener, strategies). Leave a name empty to turn that data off. Hover a row for the columns it needs; these tables use their own column names, not the mapping above.'),
+      el('div', { class: 'help' }, 'Used by Volume Delta / CVD on history bars, Open Interest, Long/Short Ratio, Funding Rate and Liquidations (chart, alerts, screener, strategies), and the footprint layer on history bars. Leave a name empty to turn that data off. Hover a row for the columns it needs; these tables use their own column names, not the mapping above.'),
       flowBox,
       el('div', { style: { display: 'flex', gap: '8px', marginTop: '14px', justifyContent: 'flex-end' } },
         el('button', { class: 'btn ghost', onclick: renderList }, 'Back'),

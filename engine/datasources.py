@@ -26,12 +26,14 @@ APP_TFS = {
 # order flow / derivatives tables (engine/flow.py, backtester/bt/flow.py): kind -> default name, required columns.
 # A source's `flow` maps a kind to its table; a missing kind uses the default name, "" turns the kind off.
 FLOW_TABLES = {"taker": "klines_1m_flow", "metrics": "futures_metrics_5m", "funding": "funding_rates",
-               "liq": "liquidations_1m"}
+               "liq": "liquidations_1m", "footprint": "footprint_1m"}
 FLOW_COLUMNS = {
     "taker": ("symbol", "timestamp", "taker_buy_volume"),
     "metrics": ("symbol", "timestamp", "oi", "oi_usd", "top_account_lsr", "top_position_lsr", "global_lsr"),
     "funding": ("symbol", "funding_time", "funding_rate", "mark_price"),
     "liq": ("symbol", "timestamp", "long_usd", "long_count", "short_usd", "short_count"),
+    # takers' volume per minute and price (the collector's trades dataset, from aggTrades): footprint on history
+    "footprint": ("symbol", "timestamp", "price", "buy", "sell"),
 }
 
 
@@ -243,6 +245,29 @@ def resolve(key: str) -> tuple[Source, str] | None:
 _PREFIX_RE = re.compile(r"^[A-Z0-9_]{1,20}$")
 
 
+def _url(url: str) -> str:
+    url = str(url).strip()
+    if not re.match(r"^https?://", url):
+        url = "http://" + url
+    if not re.search(r":\d+/?$", url.split("//", 1)[1]):
+        url = url.rstrip("/") + ":8123"
+    return url
+
+
+def _password(cfg: dict, url: str) -> str:
+    """The password given; none: the source's stored one, or for a new source on the engine's own ClickHouse (its URL
+    and user) the engine's (as its default source uses)."""
+    pw = cfg.get("password")
+    if pw is not None:
+        return pw
+    prev = next((s for s in sources(enabled_only=False) if s.id == cfg.get("id")), None) if cfg.get("id") else None
+    if prev:
+        return prev.cfg.get("password", "")
+    if url.rstrip("/") == _url(config.CH_URL).rstrip("/") and (cfg.get("user") or "default") == (config.CH_USER or "default"):
+        return config.CH_PASSWORD
+    return ""
+
+
 def save(cfg: dict) -> dict:
     prefix = str(cfg.get("prefix", "")).strip().upper()
     if not _PREFIX_RE.match(prefix):
@@ -272,15 +297,8 @@ def save(cfg: dict) -> dict:
     others = [s for s in sources(enabled_only=False) if s.id != sid]
     if any(s.prefix == prefix for s in others):
         raise ValueError("This prefix is used by another source")
-    password = cfg.get("password")
-    if password is None:  # keep existing
-        prev = next((s for s in sources(enabled_only=False) if s.id == sid), None)
-        password = prev.cfg.get("password", "") if prev else ""
-    url = str(cfg["url"]).strip()
-    if not re.match(r"^https?://", url):
-        url = "http://" + url
-    if not re.search(r":\d+/?$", url.split("//", 1)[1]):
-        url = url.rstrip("/") + ":8123"
+    url = _url(cfg["url"])
+    password = _password({**cfg, "id": sid if cfg.get("id") else None}, url)
     _insert({
         "id": sid, "name": str(cfg.get("name") or prefix)[:100], "prefix": prefix, "url": url,
         "user": str(cfg.get("user") or "default"), "password_enc": encrypt(password),
@@ -319,16 +337,8 @@ _COL_GUESS = {
 
 
 def _client(cfg: dict) -> ch.Client:
-    url = str(cfg.get("url", "")).strip()
-    if not re.match(r"^https?://", url):
-        url = "http://" + url
-    if not re.search(r":\d+/?$", url.split("//", 1)[1]):
-        url = url.rstrip("/") + ":8123"
-    pw = cfg.get("password")
-    if pw is None and cfg.get("id"):
-        prev = next((s for s in sources(enabled_only=False) if s.id == cfg["id"]), None)
-        pw = prev.cfg.get("password", "") if prev else ""
-    return ch.Client(url, cfg.get("user") or "default", pw or "", timeout=15)
+    url = _url(cfg.get("url", ""))
+    return ch.Client(url, cfg.get("user") or "default", _password(cfg, url) or "", timeout=15)
 
 
 def test_connection(cfg: dict) -> dict:

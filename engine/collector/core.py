@@ -27,14 +27,17 @@ DEFAULTS = {
     "enabled": False, "database": "", "datasets": ["klines", "funding", "metrics", "liquidations"],
     "universe": "top", "top_n": 50, "symbols": [], "start": "", "live": True, "parallel": 3,
     "ceiling_busy": 0.3, "ceiling_idle": 0.6, "register_source": True,
+    # the trades dataset (footprint on history): only these symbols (aggTrades are large), kept this many days
+    "trades_symbols": [], "trades_days": 30,
 }
+MAX_TRADES_SYMBOLS = 20
 SOURCE_NAME = "Binance (collector)"
 
 _lock = threading.RLock()
 _st = {
     "state": "off", "error": "", "started_at": 0, "files_done": 0, "files_total": 0, "files_failed": 0,
     "bytes": 0, "rows": 0, "current": [], "queue": 0, "symbols": [], "catchup": "", "foreign": {},
-    "live": {"connections": 0, "streams": 0, "messages": 0, "last_message": 0, "reconnects": 0, "bars": 0, "liqs": 0},
+    "live": {"connections": 0, "streams": 0, "messages": 0, "last_message": 0, "reconnects": 0, "bars": 0, "liqs": 0, "trades": 0},
     "rest": {"calls": 0, "refused": 0, "events": []}, "source": "", "reconciled_at": 0,
 }
 _errors: collections.deque = collections.deque(maxlen=50)
@@ -61,6 +64,12 @@ def save_settings(patch: dict) -> dict:
             continue
         if k == "datasets":
             v = [d for d in v if d in schema.DATASETS]
+        elif k == "trades_symbols":
+            v = sorted({str(s).strip().upper() for s in (v if isinstance(v, list) else str(v).replace(",", " ").split()) if str(s).strip()})
+            if len(v) > MAX_TRADES_SYMBOLS:
+                raise ValueError(f"trades: at most {MAX_TRADES_SYMBOLS} symbols (aggTrades are large)")
+        elif k == "trades_days":
+            v = max(1, min(int(v), 365))
         elif k == "symbols":
             v = sorted({str(s).strip().upper() for s in (v if isinstance(v, list) else str(v).replace(",", " ").split()) if str(s).strip()})[:500]
         elif k == "universe" and v not in ("top", "all", "list"):
@@ -192,10 +201,29 @@ def _loaded() -> dict:
     return {r["path"]: r["etag"] for r in _client().query(f"SELECT path, etag FROM {_t('collector_files')} FINAL")}
 
 
+# aggTrades CSV: agg_trade_id, price, quantity, first_trade_id, last_trade_id, transact_time (ms), is_buyer_maker
+_AGG_IN = "id UInt64, price Float64, qty Float64, first UInt64, last UInt64, t UInt64, maker String"
+
+
+def _load_trades(symbol: str, day: str, data: bytes) -> int:
+    """A day of aggTrades summed per minute and price in ClickHouse (the CSV streamed, never parsed in Python):
+    takers bought when the buyer is not the maker."""
+    c = _client()
+    c._request(
+        f"INSERT INTO {_t('footprint_1m')} SELECT {{s:String}}, toStartOfMinute(toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000))) AS m, "
+        f"price, sumIf(qty, lower(maker) NOT IN ('true', '1')), sumIf(qty, lower(maker) IN ('true', '1')) "
+        f"FROM input('{_AGG_IN}') GROUP BY m, price FORMAT CSV",
+        {"s": symbol}, body=vision.csv_chunks(data), timeout=600)
+    return int(c.query(f"SELECT count() AS n FROM {_t('footprint_1m')} FINAL WHERE symbol = {{s:String}} AND toDate(timestamp) = {{d:String}}",
+                       {"s": symbol, "d": day})[0]["n"])
+
+
 def _load_file(dataset: str, symbol: str, f: dict) -> None:
     data = vision.download(f["key"])
-    rows = vision.parse(dataset, symbol, data)
-    n = _insert(rows)
+    if dataset == "trades":
+        n = _load_trades(symbol, f["start"], data)
+    else:
+        n = _insert(vision.parse(dataset, symbol, data))
     day0 = f["start"]
     end = (datetime.strptime(day0, "%Y-%m-%d") + (timedelta(days=1) if f["period"] == "daily" else timedelta(days=32))).strftime("%Y-%m-%d")
     if f["period"] == "monthly":
@@ -220,6 +248,19 @@ def _load_file(dataset: str, symbol: str, f: dict) -> None:
 _planned: dict = {}   # (symbol, dataset) -> the start its whole history was planned from
 
 
+def _mark(s: dict, ds: str) -> str:
+    """What a (symbol, dataset)'s whole history was planned from: a change plans it again."""
+    return f"{s['start']}/{s['trades_days']}" if ds == "trades" else s["start"]
+
+
+def _pairs(s: dict, syms: list[str]) -> list[tuple]:
+    """(symbol, dataset) to backfill: the universe's datasets, and trades only for the trades list."""
+    out = [(x, d) for x in syms for d in s["datasets"] if d != "trades"]
+    if "trades" in s["datasets"]:
+        out += [(x, "trades") for x in s["trades_symbols"]]
+    return out
+
+
 def _backfill(s: dict, syms: list[str]) -> None:
     """Loads the Vision files not loaded yet: a symbol's whole history once (from the start setting), afterwards only
     the last days (the daily files that appear a day later, re-published files: the reconcile)."""
@@ -228,21 +269,22 @@ def _backfill(s: dict, syms: list[str]) -> None:
     recent = (now - timedelta(days=4)).strftime("%Y-%m-%d")
     done = _loaded()
     plan = []
-    for sym in syms:
-        for ds in s["datasets"]:
-            full = _planned.get((sym, ds)) != s["start"]
-            start = s["start"] if full else max(s["start"], recent)
-            if ds not in vision.PATHS or any(_st["foreign"].get(t) for t in schema.DATASETS[ds]):
-                continue
-            try:
-                for f in vision.files(ds, sym, start, today):
-                    if done.get(f["key"]) != f["etag"]:
-                        plan.append((ds, sym, f))
-                _planned[(sym, ds)] = s["start"]
-            except vision.VisionError as e:
-                _err(f"listing {ds} {sym}: {e}")
-            if _stop.is_set():
-                return
+    for sym, ds in _pairs(s, syms):
+        full = _planned.get((sym, ds)) != _mark(s, ds)
+        start = s["start"] if full else max(s["start"], recent)
+        if ds == "trades":   # its own window: the last trades_days days
+            start = max(start, (now - timedelta(days=s["trades_days"])).strftime("%Y-%m-%d"))
+        if ds not in vision.PATHS or any(_st["foreign"].get(t) for t in schema.DATASETS[ds]):
+            continue
+        try:
+            for f in vision.files(ds, sym, start, today):
+                if done.get(f["key"]) != f["etag"]:
+                    plan.append((ds, sym, f))
+            _planned[(sym, ds)] = _mark(s, ds)
+        except vision.VisionError as e:
+            _err(f"listing {ds} {sym}: {e}")
+        if _stop.is_set():
+            return
     with _lock:
         _st.update(files_total=_st["files_done"] + len(plan), queue=len(plan), state="backfilling" if plan else _st["state"])
     q = collections.deque(plan)
@@ -349,6 +391,21 @@ def _flush_liqs(force: bool = False) -> None:
                                      for k, v in done.items()]})
 
 
+_fp: dict = {}   # (symbol, minute) -> {price: [buy, sell]} from the aggTrade streams
+_fp_lock = threading.Lock()
+
+
+def _flush_fp(force: bool = False) -> None:
+    cur = int(time.time()) // 60 * 60
+    with _fp_lock:
+        done = {k: v for k, v in _fp.items() if force or k[1] < cur}
+        for k in done:
+            _fp.pop(k)
+    if done:
+        _insert({"footprint_1m": [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                                   "price": p, "buy": bs[0], "sell": bs[1]} for k, lv in done.items() for p, bs in lv.items()]})
+
+
 _gen = {"n": 0, "key": ""}   # the streams' generation: a new universe starts new streams, the old ones end
 
 
@@ -377,6 +434,12 @@ def _stream(streams: list[str], syms: set, idx: int, gap, gen: int) -> None:
                     k = d["k"]
                     _insert(_kline_rows(k["s"], [[k["t"], k["o"], k["h"], k["l"], k["c"], k["v"], k["T"], k["q"], k["n"], k["V"], k["Q"]]]))
                     L["bars"] += 1
+                elif d.get("e") == "aggTrade":
+                    key = (d["s"], int(d["T"]) // 60000 * 60)
+                    with _fp_lock:
+                        c = _fp.setdefault(key, {}).setdefault(float(d["p"]), [0.0, 0.0])
+                        c[1 if d.get("m") else 0] += float(d["q"])
+                    L["trades"] = L.get("trades", 0) + 1
                 elif d.get("e") == "forceOrder":
                     o = d["o"]
                     if o["s"] in syms:
@@ -403,7 +466,7 @@ def _stream(streams: list[str], syms: set, idx: int, gap, gen: int) -> None:
 
 
 def _start_live(s: dict, syms: list[str], gap) -> None:
-    key = json.dumps([sorted(syms), sorted(s["datasets"])])
+    key = json.dumps([sorted(syms), sorted(s["datasets"]), s["trades_symbols"]])
     if _gen["key"] == key and any(n.startswith("collector-ws") and t.is_alive() for n, t in _threads.items()):
         return
     _gen["n"] += 1
@@ -415,6 +478,8 @@ def _start_live(s: dict, syms: list[str], gap) -> None:
         streams += [f"{x.lower()}@kline_1m" for x in syms]
     if "liquidations" in s["datasets"] and not _st["foreign"].get("liquidations_1m"):
         streams.append("!forceOrder@arr")
+    if "trades" in s["datasets"] and not _st["foreign"].get("footprint_1m"):
+        streams += [f"{x.lower()}@aggTrade" for x in s["trades_symbols"]]
     _st["live"]["streams"] = len(streams)
     for i in range(0, len(streams), MAX_STREAMS):
         t = threading.Thread(target=_stream, args=(streams[i:i + MAX_STREAMS], set(syms), i // MAX_STREAMS, gap, _gen["n"]),
@@ -448,6 +513,15 @@ def _register(s: dict) -> None:
 
 
 # ------------------------------------------------------------------ the run
+def _retention(s: dict) -> None:
+    """The trades table keeps the days from trades_days ago on (a ClickHouse TTL: whole daily partitions dropped)."""
+    if _st["foreign"].get("footprint_1m") or _st.get("ttl") == (s["database"], s["trades_days"]):
+        return
+    # whole days, as the backfill loads them (from the day trades_days ago): a day goes after its last one
+    _client().execute(f"ALTER TABLE {_t('footprint_1m')} MODIFY TTL toStartOfDay(timestamp) + INTERVAL {int(s['trades_days']) + 1} DAY")
+    _st["ttl"] = (s["database"], s["trades_days"])
+
+
 def _run() -> None:
     gap = threading.Event()
     while not _stop.is_set():
@@ -465,6 +539,7 @@ def _run() -> None:
                 _st["foreign"] = {t: why for t, why in schema.ensure(_client(), s["database"]).items() if why}
                 for why in _st["foreign"].values():
                     _err(why)
+                _retention(s)
                 syms = universe(s)
                 _st["symbols"] = syms
                 _register(s)
@@ -472,8 +547,8 @@ def _run() -> None:
                     _start_live(s, syms, gap)
                 elif _gen["key"]:
                     _gen.update(n=_gen["n"] + 1, key="")   # live turned off: the streams end
-                if time.time() - _st["reconciled_at"] > 3600 or any((x, d) not in _planned for x in syms for d in s["datasets"] if d in vision.PATHS) \
-                        or any(v != s["start"] for v in _planned.values()):
+                if time.time() - _st["reconciled_at"] > 3600 or any(p not in _planned for p in _pairs(s, syms) if p[1] in vision.PATHS) \
+                        or any(v != _mark(s, k[1]) for k, v in _planned.items()):
                     _backfill(s, syms)
                     _st["reconciled_at"] = int(time.time())
                 if _stop.is_set():
@@ -485,6 +560,7 @@ def _run() -> None:
                 # aggregates, the minutes a stream missed
                 for _ in range(60):
                     _flush_liqs()
+                    _flush_fp()
                     if _stop.wait(5) or _wake.is_set():
                         break
                     if gap.is_set():
@@ -520,6 +596,7 @@ def stop() -> None:
         t.join(timeout=10)
     _threads.clear()
     _flush_liqs(force=True)
+    _flush_fp(force=True)
     _wake.clear()
     _st["state"] = "paused"
 
@@ -605,6 +682,8 @@ def drop_data() -> list[str]:
             _client().execute(f"DROP TABLE IF EXISTS {schema.q(db)}.{schema.q(r['name'])}")
             gone.append(r["name"])
     _ov_cache["v"] = None
+    _st.pop("ttl", None)   # made again with the tables
+    _planned.clear()
     return gone
 
 

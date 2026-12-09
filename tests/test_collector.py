@@ -52,5 +52,26 @@ class Parsers(unittest.TestCase):
         self.assertEqual(vision._months("2025-11-20", "2026-02-03"), ["2025-11", "2025-12", "2026-01", "2026-02"])
 
 
+class TradesCsv(unittest.TestCase):
+    """aggTrades are streamed into ClickHouse as CSV: the header row (newer files) dropped, the chunks join exactly."""
+    HEAD = "agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker\n"
+    ROWS = "".join(f"{i},0.1{i % 7},{i}.5,{i},{i},1796601600{i:03d},{'true' if i % 2 else 'false'}\n" for i in range(500))
+
+    def _zip(self, text):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("a.csv", text)
+        return b.getvalue()
+
+    def test_header_dropped_and_chunks_join(self):
+        for text in (self.HEAD + self.ROWS, self.ROWS):
+            got = b"".join(vision.csv_chunks(self._zip(text), size=97)).decode()
+            self.assertEqual(got, self.ROWS)
+
+    def test_trades_dataset_is_daily(self):
+        self.assertEqual(vision.PERIODS["trades"], ("daily",))
+        self.assertIn("aggTrades", vision.PATHS["trades"][0])
+
+
 if __name__ == "__main__":
     unittest.main()

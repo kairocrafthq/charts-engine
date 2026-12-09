@@ -175,6 +175,49 @@ def series(key: str, tf: str, kind: str, frm: int, to: int) -> dict:
 # futures_metrics_5m is about a day behind and funding_rates up to an hour: the alert engine fills the time after
 # ClickHouse's newest row from Binance's REST API (cached per symbol; the chart does the same in the browser).
 _tails: dict = {}   # (kind, symbol) -> (time, after, points)
+MAX_FP_BARS = 600
+MAX_FP_ROWS = 300_000
+
+
+def footprint(key: str, tf: str, frm: int, to: int, step: float) -> dict:
+    """Footprint on history: per bar opening in [frm, to) its price levels at `step` with the takers' volume bought
+    and sold, [level, buy, sell] ascending (from the collector's trades dataset, footprint_1m), and `cover`
+    [first, last] minute of the table for the symbol (bars outside it have no data, not zero volume)."""
+    r = datasources.resolve(key)
+    if not r:
+        raise ValueError(f"Unknown symbol: {key}")
+    src, sym = r
+    if tf not in datasources.APP_TFS:
+        raise ValueError("Unknown timeframe")
+    try:
+        step = float(step)
+    except (TypeError, ValueError):
+        raise ValueError("Invalid step") from None
+    if not step > 0:
+        raise ValueError("Invalid step")
+    if "footprint" not in available(src):
+        return {"kind": "footprint", "bars": [], "available": False}
+    sec = datasources.APP_TFS[tf]
+    frm, to = int(frm), int(to)
+    frm = max(frm, to - MAX_FP_BARS * sec)
+    T = _t(src, "footprint")
+    p = {"s": sym, "a": frm, "z": to, "st": step}
+    cov = src.client.query_compact(f"SELECT toUInt32(min(timestamp)), toUInt32(max(timestamp)) FROM {T} WHERE symbol = {{s:String}}", p)
+    cover = [int(cov[0][0]), int(cov[0][1])] if cov and cov[0][1] else None
+    if to <= frm or not cover:
+        return {"kind": "footprint", "step": step, "bars": [], "cover": cover, "available": True}
+    rows = src.client.query_compact(
+        f"SELECT toUInt32({_bucket(tf, 'timestamp')}) AS b, floor(price / {{st:Float64}} + 1e-9) AS lv, sum(buy), sum(sell) "
+        f"FROM {T} FINAL WHERE symbol = {{s:String}} AND timestamp >= toDateTime({{a:UInt32}}) AND timestamp < toDateTime({{z:UInt32}}) "
+        f"GROUP BY b, lv ORDER BY b, lv LIMIT {MAX_FP_ROWS}", p)
+    dec = max(0, -int(f"{step:e}".split("e")[1])) + 2
+    bars: dict = {}
+    for b, lv, buy, sell in rows:
+        bars.setdefault(int(b), []).append([round(float(lv) * step, dec), float(buy), float(sell)])
+    return {"kind": "footprint", "step": step, "bars": [{"time": t, "levels": lv} for t, lv in bars.items()],
+            "cover": cover, "available": True, "truncated": len(rows) >= MAX_FP_ROWS}
+
+
 TAIL_TTL = {"metrics": 300, "funding": 600}
 
 
