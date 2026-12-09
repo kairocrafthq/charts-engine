@@ -27,16 +27,7 @@ import traceback
 from . import market
 from .cloudrpc import RPCError, account_fn, passthrough, ready, user_fn
 
-TAKER, MAKER, SLIP, MMR = 0.0005, 0.0002, 0.0002, 0.005
-MAX_LEVERAGE, MAX_ACCOUNTS = 125, 100   # MAX_ACCOUNTS: the hard cap behind the plan limit
-DEFAULT_NAME, DEFAULT_BALANCE = "Paper", 10000.0
 POLL_SECONDS = 3
-_lock = threading.RLock()   # every change of accounts / orders / positions (API and engine)
-
-_A = "id, name, balance, toUnixTimestamp64Milli(created_at) AS created_ms"
-_O = ("id, account_id, symbol, side, type, qty, price, stop, leverage, reduce_only, purpose, status, filled_price, "
-      "filled_at, source, toUnixTimestamp64Milli(created_at) AS created_ms")
-_P = "account_id, symbol, side, qty, entry, leverage, margin, opened_at, source"
 
 
 @passthrough
@@ -71,6 +62,31 @@ def ensure_accounts(uid: str) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- paper-trading strategies
+
+def last_price(symbol: str) -> float:
+    """The symbol's last price (its newest 1m close) for the user's manual orders."""
+    if not market.known_symbol(symbol):
+        raise TradeError("Unknown symbol")
+    rows = market.recent_bars(symbol, "1m", 2)
+    if not rows:
+        raise TradeError("No price for this symbol")
+    return float(rows[-1][4])
+
+
+@user_fn
+def place_order(uid: str, body: dict, last: float) -> dict:
+    """A manual order at the last price (the cloud checks the account, the margin and the order)."""
+
+
+@user_fn
+def close_position(uid: str, aid: str, symbol: str, qty: float | None, last: float) -> None:
+    """Close (part of) a position at the last price."""
+
+
+@user_fn
+def set_tpsl(uid: str, aid: str, symbol: str, tp, sl, last: float) -> None:
+    """Set / remove a position's take profit and stop loss, checked against the last price."""
+
 
 @user_fn
 def strategy_open(uid: str, aid: str, symbol: str, side: int, usd: float, leverage: int, px: float, source: str) -> float:

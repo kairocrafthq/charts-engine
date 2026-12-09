@@ -18,8 +18,11 @@
     "terms.accepted": "user",
     "trading.accounts": "user",
     "trading.check_user": "user",
+    "trading.close_position": "user",
     "trading.ensure_accounts": "user",
     "trading.open_work": "account",
+    "trading.place_order": "user",
+    "trading.set_tpsl": "user",
     "trading.strategy_close": "user",
     "trading.strategy_open": "user"
   },

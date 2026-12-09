@@ -209,7 +209,8 @@ class Handler(BaseHTTPRequestHandler):
         if route == "setup":
             return self._setup(method, parts[1:])
         if not (route in MARKET_ROUTES or (route == "admin" and parts[1:2] and parts[1] in ADMIN_ROUTES)
-                or (route == "engine" and parts[1:2] and parts[1] in ("pair", "status"))):
+                or (route == "engine" and parts[1:2] and parts[1] in ("pair", "status"))
+                or (route == "trading" and method == "POST" and parts[1:] in (["orders"], ["close"], ["tpsl"]))):
             raise HttpError(404, "Served by the cloud")   # the users' content, accounts and billing
 
         user = self._user()
@@ -267,6 +268,24 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[A-Z0-9_]{2,40}", name):
                 raise HttpError(400, "Invalid symbol")
             return self._json(live.listing(name))
+
+        # ---- the paper accounts' manual orders: at this engine's last price, written by the cloud
+        if route == "trading":
+            b = self._body()
+            sym = str(b.get("symbol") or "")
+            try:
+                last = trading.last_price(sym)
+                if parts[1] == "orders":
+                    return self._json({"order": trading.place_order(uid, b, last)})
+                if parts[1] == "close":
+                    trading.close_position(uid, b.get("account_id"), sym, b.get("qty"), last)
+                else:
+                    trading.set_tpsl(uid, b.get("account_id"), sym, b.get("tp"), b.get("sl"), last)
+                return self._json({"ok": True})
+            except trading.TradeError as e:
+                raise HttpError(400, str(e))
+            except cloudrpc.RPCError as e:
+                raise HttpError(502, str(e))
 
         # ---- screener and strategy tester (backtester service)
         try:

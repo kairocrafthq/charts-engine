@@ -1,7 +1,7 @@
 """Exchange REST top-up for symbols the ClickHouse tables have not reached yet (e.g. a symbol missing from the
 recent 1m table). Only closed bars, only for symbols that are behind, at most once per bar and symbol.
 
-The exchange's rate limit is per IP and shared with the backend and other machines: like backend/live.py this
+The exchange's rate limit is per IP and shared with the backend and other machines: like engine/live.py this
 reads the used weight the exchange reports and stops above a share of the limit, and backs off on 429 / 418.
 """
 import json
