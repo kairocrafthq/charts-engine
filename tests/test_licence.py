@@ -128,6 +128,11 @@ class Offline(unittest.TestCase):
         self.assertIsNone(licence.verify_refusal(refusal(secret=OTHER), KEY))            # not the cloud's key
         self.assertIsNone(licence.verify_refusal(refusal(key="ue_other"), KEY))          # another engine's
         self.assertIsNone(licence.verify_refusal(refusal(age=3600), KEY))                # old: replayed
+        # the engine checks the age itself (iat), not only the exp the token carries
+        old = int(time.time()) - 1800
+        self.assertIsNone(licence.verify_refusal(refusal(iat=old, exp=old + 86400), KEY))
+        self.assertIsNone(licence.verify_refusal(refusal(iat=int(time.time()) + 3600), KEY))   # from the future
+        self.assertIsNone(licence.verify_refusal(refusal(iat=None), KEY))
         self.assertIsNone(licence.verify_refusal(token(), KEY))                          # a licence is not a refusal
         self.assertIsNone(licence.verify_refusal("", KEY))
         self.assertIsNone(licence.verify_refusal("not.a.jwt", KEY))

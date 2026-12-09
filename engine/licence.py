@@ -87,13 +87,18 @@ def check_token(token: str, keys: dict, key: str, now: float | None = None) -> d
     return claims
 
 
+REFUSAL_MAX_AGE = 900   # a refusal counts for 15 minutes after the cloud issued it (iat)
+REFUSAL_SKEW = 300      # a refusal issued "in the future" by up to this much (clocks differ)
+
+
 class CloudUnreachable(LicenceError):
     """The cloud's licence keys could not be fetched: an outage, not a refusal."""
 
 
 def verify_refusal(token: str, key: str, now: float | None = None) -> str | None:
     """The reason of the cloud's signed refusal of this engine (its key), None when it is not one: unsigned, signed
-    by another key, for another engine, or older than 15 minutes. Only this stops the collector (no outage does)."""
+    by another key, for another engine, expired, or issued more than 15 minutes ago (checked here from its iat,
+    whatever exp the token carries; 5 minutes of clock skew allowed). Only this stops the collector (no outage does)."""
     if not token or not key:
         return None
     try:
@@ -101,6 +106,13 @@ def verify_refusal(token: str, key: str, now: float | None = None) -> str | None
     except (jwt.JWTError, LicenceError):
         return None
     if c.get("kh") != cloudrpc.hash_key(key)[:16] or c.get("product") != PRODUCT:
+        return None
+    t = time.time() if now is None else now
+    try:
+        iat = float(c["iat"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (t - REFUSAL_MAX_AGE <= iat <= t + REFUSAL_SKEW):
         return None
     return str(c.get("reason") or "refused")
 
