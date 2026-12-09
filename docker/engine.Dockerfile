@@ -3,6 +3,10 @@
 FROM python:3.15.2-slim
 
 WORKDIR /app
+# CCXT: the collector's CCXT source plugin (tier 2, engine/collector/plugins/ccxtsrc.py); its synchronous part only
+# (the async dependencies, aiohttp / uvloop / zlib-ng, have no wheels for this Python and are not used)
+RUN pip install --no-cache-dir --no-deps ccxt==4.5.97 \
+ && pip install --no-cache-dir "requests>=2.32,<3" certifi "cryptography>=50,<51" typing_extensions
 COPY package.json server.py ./
 COPY engine ./engine
 COPY static ./static

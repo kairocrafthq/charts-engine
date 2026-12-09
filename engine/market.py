@@ -55,7 +55,7 @@ def symbols() -> list[dict]:
                     out.append({"symbol": f"{src.prefix}:{name}", "name": name, "source": src.prefix,
                                 "first": 0, "last": 0, "history": False, "live": True})
             for src in datasources.sources():
-                cats = live.categories(src.live) if src.live else {}
+                cats = live.categories(src.live) if src.live else (src.cfg.get("categories") or {})
                 assets = live._assets(src.live) if src.live else {}
                 for x in out:
                     if x["source"] != src.prefix:

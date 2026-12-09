@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from .. import ch, config, live, localstore
 from . import schema, vision
+from .plugins import PLUGINS
 from .ws import WebSocket, WSClosed
 
 PROVIDER = "binance-futures"
@@ -31,6 +32,11 @@ MARKETS = {
     "options": {"suffix": "_options", "provider": None, "stream": None, "prefix": "BVOL", "name": "Binance options (collector)"},
 }
 OPTION_SYMBOLS = ["BTCBVOLUSDT", "ETHBVOLUSDT"]
+# the source plugins (phase 5, plugins/): each in its own database, its data source registered by plugins/runner.py
+for _pid, _P in PLUGINS.items():
+    MARKETS[_pid] = {"suffix": f"_{_pid}", "provider": None, "stream": None, "prefix": _P.prefix, "name": f"{_P.name} (collector)", "plugin": True}
+MASK = "••••••"   # a stored API key / secret as the settings show it
+PLUGIN_KEYS = ("enabled", "symbols", "top_n", "start", "live", "exchange", "key", "secret", "feed", "rate", "datasets")
 
 
 def market_of(symbol: str) -> str:
@@ -47,6 +53,8 @@ DEFAULTS = {
     "trades_symbols": [], "trades_days": 30,
     # markets: um (USDT-M futures), cm (COIN-M futures: cm_symbols, empty = every perpetual), options (BVOL index)
     "markets": ["um"], "cm_symbols": [],
+    # source plugins: id -> {enabled, symbols, top_n, start, live, exchange (CCXT), key / secret (encrypted), feed, rate}
+    "plugins": {},
 }
 MAX_TRADES_SYMBOLS = 20
 PER_SYMBOL = ("trades", "book")   # datasets for the trades symbols only, kept trades_days days
@@ -94,7 +102,9 @@ def save_settings(patch: dict) -> dict:
             if k == "cm_symbols" and any(market_of(x) != "cm" for x in v):
                 raise ValueError("cm_symbols: COIN-M contracts (BTCUSD_PERP, ETHUSD_251226 …)")
         elif k == "markets":
-            v = [m for m in MARKETS if m in v] or ["um"]
+            v = [m for m in MARKETS if m in v and not MARKETS[m].get("plugin")] or ["um"]
+        elif k == "plugins":
+            v = _plugin_settings(cur.get("plugins") or {}, v)
         elif k == "universe" and v not in ("top", "all", "list"):
             raise ValueError("universe: top, all or list")
         elif k in ("top_n", "parallel"):
@@ -110,8 +120,69 @@ def save_settings(patch: dict) -> dict:
                 raise ValueError("database: letters, digits and _")
         new[k] = v
     localstore.upsert("collector", [{"id": "settings", **new}])
+    if not new["enabled"]:   # paused: the plugins stop now (not at the run loop's next pass)
+        from .plugins import runner
+        runner.stop_all()
     _wake.set()
     return new
+
+
+def _plugin_settings(cur: dict, patch: dict) -> dict:
+    """The plugins' settings merged with a patch; API keys encrypted (the mask keeps the stored one)."""
+    from .. import datasources
+    out = {k: dict(v) for k, v in cur.items() if k in PLUGINS}
+    for pid, pc in (patch or {}).items():
+        if pid not in PLUGINS or not isinstance(pc, dict):
+            continue
+        c = out.setdefault(pid, {})
+        for k, v in pc.items():
+            if k not in PLUGIN_KEYS:
+                continue
+            if k in ("key", "secret"):
+                if v == MASK:
+                    continue
+                v = datasources.encrypt(str(v).strip()) if v else ""
+            elif k == "symbols":
+                items = v if isinstance(v, list) else str(v).replace(",", " ").split()
+                v = [str(x).strip() if pid == "hyperliquid" else str(x).strip().upper() for x in items if str(x).strip()][:200]
+            elif k == "top_n":
+                v = max(1, min(int(v), 200))
+            elif k == "rate":
+                v = max(1.0, min(float(v), 10000.0))
+            elif k == "start":
+                v = str(v)[:10]
+                if v:
+                    datetime.strptime(v, "%Y-%m-%d")
+            elif k in ("enabled", "live"):
+                v = bool(v)
+            elif k == "exchange":
+                v = str(v).strip().lower()
+                if v and not v.replace("_", "").isalnum():
+                    raise ValueError("exchange: a CCXT exchange id (e.g. kraken)")
+            elif k == "feed" and v not in ("iex", "sip"):
+                raise ValueError("feed: iex or sip")
+            elif k == "datasets":
+                v = [d for d in v if d in ("klines", "funding")]
+            c[k] = v
+        if c.get("enabled") and pid == "ccxt" and not c.get("exchange"):
+            raise ValueError("CCXT: choose an exchange (its CCXT id, e.g. kraken)")
+    return out
+
+
+def plugin_cfg(s: dict, pid: str) -> dict:
+    """A plugin's settings with its keys decrypted (for the plugin only, never shown)."""
+    from .. import datasources
+    c = dict((s.get("plugins") or {}).get(pid) or {})
+    for k in ("key", "secret"):
+        if c.get(k):
+            c[k] = datasources.decrypt(c[k])
+    return c
+
+
+def _masked(s: dict) -> dict:
+    out = dict(s)
+    out["plugins"] = {pid: {k: (MASK if k in ("key", "secret") and v else v) for k, v in c.items()} for pid, c in (s.get("plugins") or {}).items()}
+    return out
 
 
 _terms_cache = {"at": 0.0, "v": None}
@@ -236,7 +307,7 @@ def _aggregate(symbol: str | None, start: str, end: str, market: str | None = No
     """1h / 4h / 1D bars from the 1m bars of [start, end) (whole bars: the range is widened to the bar edges); without
     a symbol: every symbol of the market."""
     c = _client()
-    m = market_of(symbol) if symbol else (market or "um")
+    m = market or (market_of(symbol) if symbol else "um")
     for table, sec in schema.AGG.items():
         if _foreign(table, m):
             continue
@@ -675,12 +746,16 @@ def _run() -> None:
         s = settings()
         try:
             from .. import licence
+            from .plugins import runner
             if not s["enabled"]:
                 _st.update(state="off", error="")
+                runner.stop_all()
             elif not licence.ok():
                 _st.update(state="waiting", error="the engine has no valid licence")
+                runner.stop_all()
             elif not terms_accepted():
                 _st.update(state="waiting", error="the collector's terms are not accepted yet")
+                runner.stop_all()
             else:
                 _st.update(error="", started_at=_st["started_at"] or int(time.time()))
                 _st["foreign"] = {t: why for t, why in schema.ensure(_client(), s["database"]).items() if why}
@@ -690,6 +765,7 @@ def _run() -> None:
                 for why in _st["foreign"].values():
                     _err(why)
                 _retention(s)
+                runner.sync(s)   # the source plugins: their own threads
                 syms = universe(s)
                 _st["symbols"] = syms
                 _register(s)
@@ -744,6 +820,8 @@ def stop() -> None:
     """Stops the run and the streams (pause); start_loop() resumes."""
     _stop.set()
     _wake.set()
+    from .plugins import runner
+    runner.stop_all()
     for t in list(_threads.values()):
         t.join(timeout=10)
     _threads.clear()
@@ -763,7 +841,8 @@ def overview() -> list[dict]:
         return _ov_cache["v"]
     out = []
     try:
-        for m in _markets(settings()):
+        s = settings()
+        for m in _markets(s) + [p for p in PLUGINS if (s.get("plugins") or {}).get(p, {}).get("enabled")]:
             db = _db(m)
             parts = {r["table"]: r for r in _client().query(
                 "SELECT table, sum(rows) AS rows, sum(bytes_on_disk) AS bytes FROM system.parts WHERE active AND database = {d:String} GROUP BY table",
@@ -840,7 +919,7 @@ def drop_data() -> list[str]:
                 gone.append(r["name"] if m == "um" else f"{m}:{r['name']}")
         if m != "um":   # the USDT-M source stays (the main database is the engine's market data too)
             for x in datasources.sources(enabled_only=False):
-                if x.cfg.get("name") == MARKETS[m]["name"] and x.cfg.get("database") == db:
+                if str(x.cfg.get("name") or "").endswith("(collector)") and x.cfg.get("database") == db:
                     datasources.delete(x.cfg["id"])
     _ov_cache["v"] = None
     _st.pop("ttl", None)   # made again with the tables
@@ -854,7 +933,8 @@ def status() -> dict:
         st = json.loads(json.dumps(_st))
     from . import terms as _terms
     u = live.usage().get(PROVIDER) or {}
-    return {**st, "settings": s, "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
+    from .plugins import runner
+    return {**st, "settings": _masked(s), "plugins": runner.status(), "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
             "errors": list(_errors)[:20], "overview": overview() if st["state"] not in ("off",) else [],
             "budget": {"used": u.get("used", 0) if time.time() - u.get("at", 0) < 60 else 0,
                        "limit": live.PROVIDERS[PROVIDER]["weight_limit"], "ceiling": _ceiling(),

@@ -177,7 +177,7 @@ def _decode_rows(rows: list[dict]) -> list[dict]:
             "id": r["id"], "name": r["name"], "prefix": r["prefix"], "url": r["url"], "user": r["user"],
             "password": pw, "database": r["database"], "tables": json.loads(r["tables"] or "{}"),
             "columns": json.loads(r["columns"] or "{}"), "live": r["live"], "recent": r.get("recent") or "",
-            "flow": _json_obj(r.get("flow")), "enabled": bool(int(r["enabled"])), "sort": int(r["sort"]),
+            "flow": _json_obj(r.get("flow")), "categories": _json_obj(r.get("categories")), "enabled": bool(int(r["enabled"])), "sort": int(r["sort"]),
         })
     return out
 
@@ -311,6 +311,9 @@ def save(cfg: dict) -> dict:
         "columns": json.dumps(columns),
         "live": cfg.get("live") if cfg.get("live") in live.PROVIDERS else "",
         "recent": recent, "flow": json.dumps(flow),
+        # symbol -> market (stock / forex / commodity) for a source without a live provider (the collector's plugins)
+        "categories": json.dumps({str(k)[:40]: v for k, v in (cfg.get("categories") or {}).items()
+                                  if v in ("stock", "forex", "commodity", "crypto", "preipo")}),
         "enabled": int(cfg.get("enabled", True)), "sort": int(cfg.get("sort") or 0),
         "updated_at": f"{time.time():.3f}",
     })

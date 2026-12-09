@@ -9,7 +9,63 @@ export function collectorPanel(body, api) {
   const fmtT = (s) => s ? new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ') : '–';
   const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`;
   const ago = (s) => s == null ? '–' : s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
-  let timer, form = null, cov = null;
+  let timer, form = null, cov = null, plugBox = null;
+  const plugState = {};   // plugin id -> its status line
+
+  // Sources beyond Binance (phase 5, engine/collector/plugins): each its own database and data source
+  const PLUG_HELP = {
+    bybit: 'USDT perpetuals (BTCUSDT …); empty: the top N by volume',
+    okx: 'USDT swaps (BTC-USDT-SWAP …); empty: the top N by volume',
+    hyperliquid: 'perpetuals by coin (BTC ETH …); empty: the top N by volume',
+    ccxt: 'unified symbols of the exchange (BTC/USDT ETH/USD:USD …)',
+    alpaca: 'US stocks (AAPL MSFT …); your Alpaca account\'s key: the iex feed is free',
+    polygon: 'stocks (AAPL), forex (C:EURUSD), crypto (X:BTCUSD); your key; requests a minute = your plan\'s limit (free: 5)',
+  };
+  const plugins = (s, info) => {
+    const box = el('div', { 'data-testid': 'col-plugins' });
+    for (const [pid, P] of Object.entries(info)) {
+      const c = (s.plugins || {})[pid] || {};
+      const needs = P.needs || [];
+      const f = {
+        enabled: el('input', { type: 'checkbox', checked: !!c.enabled, 'data-testid': `col-pl-${pid}-on` }),
+        symbols: el('input', { value: (c.symbols || []).join(' '), placeholder: PLUG_HELP[pid] || '', 'data-testid': `col-pl-${pid}-symbols`, style: { width: '320px' } }),
+        top_n: el('input', { type: 'number', min: 1, max: 200, value: c.top_n || 20, style: { width: '60px' }, 'data-testid': `col-pl-${pid}-topn` }),
+        start: el('input', { type: 'date', value: c.start || '', 'data-testid': `col-pl-${pid}-from` }),
+        live: el('input', { type: 'checkbox', checked: c.live !== false, 'data-testid': `col-pl-${pid}-live` }),
+        exchange: needs.includes('exchange') ? el('input', { value: c.exchange || '', placeholder: 'CCXT id: kraken', 'data-testid': `col-pl-${pid}-exchange`, style: { width: '120px' } }) : null,
+        key: needs.includes('key') ? el('input', { type: 'password', value: c.key || '', placeholder: 'API key', autocomplete: 'off', 'data-testid': `col-pl-${pid}-key`, style: { width: '160px' } }) : null,
+        secret: needs.includes('secret') ? el('input', { type: 'password', value: c.secret || '', placeholder: 'secret', autocomplete: 'off', 'data-testid': `col-pl-${pid}-secret`, style: { width: '160px' } }) : null,
+        feed: pid === 'alpaca' ? el('select', {}, ...['iex', 'sip'].map((v) => el('option', { value: v, selected: (c.feed || 'iex') === v }, v))) : null,
+        rate: pid === 'polygon' ? el('input', { type: 'number', min: 1, value: c.rate || 5, style: { width: '70px' }, 'data-testid': `col-pl-${pid}-rate` }) : null,
+      };
+      const save = el('button', { class: 'btn small', 'data-testid': `col-pl-${pid}-save`, onclick: async () => {
+        const v = { enabled: f.enabled.checked, symbols: f.symbols.value, top_n: +f.top_n.value, start: f.start.value, live: f.live.checked };
+        for (const k of ['exchange', 'key', 'secret', 'feed', 'rate']) if (f[k]) v[k] = k === 'rate' ? +f[k].value : f[k].value;
+        try { await api.save({ plugins: { [pid]: v } }); toast(`${P.name} saved`, 'ok'); plugBox = null; render(); } catch (e) { toast(e.message, 'error'); }
+      } }, 'Save');
+      plugState[pid] = el('span', { class: 'help', 'data-testid': `col-pl-${pid}-state` });
+      const cap = P.capabilities || {};
+      box.append(el('details', { class: 'col-plugin', 'data-plugin': pid, open: !!c.enabled },
+        el('summary', {}, el('b', {}, P.name), ' ', plugState[pid]),
+        el('div', { class: 'help' }, `History: ${cap.history || '–'} · live: ${cap.live === 'ws' ? 'websocket' : 'polled every minute'}${cap.funding ? ' · funding' : ''}`),
+        el('div', { class: 'form-grid' },
+          el('label', {}, 'On'), el('label', {}, f.enabled, ' collect into ', el('code', {}, `<database>_${pid}`)),
+          ...(f.exchange ? [el('label', {}, 'Exchange'), f.exchange] : []),
+          ...(f.key ? [el('label', {}, 'API key'), el('div', {}, f.key, ' ', f.secret || '', ' ', f.feed || '', el('div', { class: 'help' }, 'Stored encrypted in the engine; your account with the vendor, its terms and data licence.'))] : []),
+          ...(f.rate ? [el('label', {}, 'Requests / min'), f.rate] : []),
+          el('label', {}, 'Symbols'), el('div', {}, f.symbols, ' ', pid === 'ccxt' || pid === 'alpaca' || pid === 'polygon' ? '' : el('span', {}, 'or top ', f.top_n)),
+          el('label', {}, 'History from'), el('div', {}, f.start, el('span', { class: 'help' }, ' empty: the collector\'s')),
+          el('label', {}, 'Live'), el('label', {}, f.live, ' keep current')),
+        save));
+    }
+    return box;
+  };
+  const plugLine = (p) => {
+    if (!p || p.state === 'off') return 'off';
+    return [p.state, p.symbols?.length ? `${p.symbols.length} symbols` : '', p.bars ? `${p.bars.toLocaleString()} bars` : '',
+      p.live_bars ? `${p.live_bars.toLocaleString()} live` : '', p.funding ? `${p.funding} funding` : '', p.source || '', p.error ? `error: ${p.error}` : '']
+      .filter(Boolean).join(' · ');
+  };
 
   const terms = (st) => {
     const box = el('input', { type: 'checkbox', 'data-testid': 'col-terms-check' });
@@ -92,6 +148,8 @@ export function collectorPanel(body, api) {
     const s = st.settings;
     const running = s.enabled;
     form ||= settingsForm(s);
+    plugBox ||= plugins(s, st.plugins || {});
+    for (const [pid, line] of Object.entries(plugState)) line.textContent = plugLine((st.plugins || {})[pid]);
     const L = st.live, b = st.budget;
     body.replaceChildren(
       el('div', { class: 'col-head' },
@@ -102,6 +160,9 @@ export function collectorPanel(body, api) {
           : el('button', { class: 'btn primary', 'data-testid': 'col-start', disabled: !st.terms, onclick: async () => { try { await api.start(); render(); } catch (e) { toast(e.message, 'error'); } } }, 'Start')),
       st.terms ? el('div', { class: 'help', 'data-testid': 'col-terms-ok' }, `Terms version ${st.terms.version} accepted ${fmtT(st.terms.at)}.`) : terms(st),
       form,
+      el('h4', {}, 'Other sources'),
+      el('div', { class: 'help' }, 'Exchanges and data vendors beyond Binance, collected while the collector runs (1m bars; 1h / 4h / 1D from them). Each in its own database with its own data source.'),
+      plugBox,
       el('h4', {}, 'Backfill (Binance Vision)'),
       el('div', { class: 'col-stats', 'data-testid': 'col-jobs' },
         `Files ${st.files_done} / ${st.files_total}`, st.files_failed ? ` · ${st.files_failed} failed` : '', ` · ${mb(st.bytes)} downloaded · ${st.rows.toLocaleString()} rows`,

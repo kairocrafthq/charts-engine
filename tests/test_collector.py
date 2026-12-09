@@ -115,3 +115,73 @@ class Markets(unittest.TestCase):
         m = vision.parse("metrics", "DOGEUSD_PERP", z(head + row), contract=10.0)["futures_metrics_5m"][0]
         self.assertEqual(m["oi"], 2444449.0)
         self.assertEqual(m["oi_usd"], 24444490.0)     # contracts × 10 USD (the file's value is in DOGE)
+
+
+class Plugins(unittest.TestCase):
+    """Source plugins (phase 5): the vendors' responses parsed into bars, the settings' keys kept encrypted."""
+
+    def test_registry(self):
+        from engine.collector import core
+        from engine.collector.plugins import PLUGINS
+        self.assertEqual(sorted(PLUGINS), ["alpaca", "bybit", "ccxt", "hyperliquid", "okx", "polygon"])
+        for pid in PLUGINS:   # each its own database, not a market of the main collector
+            self.assertEqual(core._db(pid), core.settings()["database"] + "_" + pid)
+            self.assertTrue(core.MARKETS[pid]["plugin"])
+
+    def test_bybit(self):
+        from engine.collector.plugins import bybit
+        res = {"retCode": 0, "result": {"list": [["1796515260000", "2", "3", "1", "2.5", "10", "25"], ["1796515200000", "1", "2", "0.5", "2", "5", "10"]]}}
+        b = bybit.parse_klines(res)
+        self.assertEqual([x[0] for x in b], [1796515200, 1796515260])   # ascending
+        self.assertEqual(b[1], (1796515260, 2.0, 3.0, 1.0, 2.5, 10.0, 25.0, None))
+        with self.assertRaises(bybit.PluginError):
+            bybit.parse_klines({"retCode": 10001, "retMsg": "bad symbol"})
+        ws = {"topic": "kline.1.BTCUSDT", "data": [
+            {"start": 1796515200000, "open": "1", "high": "2", "low": "0.5", "close": "1.5", "volume": "3", "turnover": "4", "confirm": True},
+            {"start": 1796515260000, "open": "1.5", "high": "2", "low": "1", "close": "1.8", "volume": "1", "turnover": "2", "confirm": False}]}
+        self.assertEqual([(s, x[0]) for s, x in bybit.parse_ws(ws)], [("BTCUSDT", 1796515200)])   # closed bars only
+
+    def test_okx(self):
+        from engine.collector.plugins import okx
+        rows = [["1796515260000", "2", "3", "1", "2.5", "1000", "10", "25", "0"], ["1796515200000", "1", "2", "0.5", "2", "500", "5", "10", "1"]]
+        b = okx.parse_candles({"code": "0", "data": rows})
+        self.assertEqual(b, [(1796515200, 1.0, 2.0, 0.5, 2.0, 5.0, 10.0, None)])   # the coin volume; the open candle dropped
+        msg = {"arg": {"channel": "candle1m", "instId": "BTC-USDT-SWAP"}, "data": [rows[1]]}
+        self.assertEqual(okx.parse_ws(msg)[0][0], "BTC-USDT-SWAP")
+        with self.assertRaises(okx.PluginError):
+            okx.parse_candles({"code": "51001", "msg": "Instrument ID does not exist"})
+
+    def test_hyperliquid_alpaca_polygon(self):
+        from engine.collector.plugins import hyperliquid, stocks
+        b = hyperliquid.parse_candles([{"t": 1796515200000, "T": 1796515259999, "s": "BTC", "i": "1m", "o": "1", "c": "2", "h": "3", "l": "0.5", "v": "7", "n": 12}])
+        self.assertEqual(b[0], (1796515200, 1.0, 3.0, 0.5, 2.0, 7.0, None, 12))
+        bars, nxt = stocks.parse_alpaca({"bars": {"AAPL": [{"t": "2026-12-04T14:30:00Z", "o": 1, "h": 2, "l": 0.5, "c": 1.5, "v": 100, "n": 5, "vw": 1.2}]}, "next_page_token": None}, "AAPL")
+        self.assertEqual(bars[0][:6], (1796394600, 1.0, 2.0, 0.5, 1.5, 100.0))
+        self.assertAlmostEqual(bars[0][6], 120.0)
+        p = stocks.parse_polygon({"status": "OK", "results": [{"t": 1796515200000, "o": 1.1, "h": 1.2, "l": 1.0, "c": 1.15, "v": 0, "n": 3}]})
+        self.assertEqual(p[0][:6], (1796515200, 1.1, 1.2, 1.0, 1.15, 0.0))
+        self.assertEqual([stocks.stored(x) for x in ("C:EURUSD", "X:BTCUSD", "AAPL")], ["EURUSD", "BTCUSD", "AAPL"])
+        P = stocks.Polygon()
+        P.setup({"symbols": ["C:EURUSD", "X:BTCUSD", "AAPL"], "rate": 5})
+        self.assertEqual([P.category(s) for s in ("EURUSD", "BTCUSD", "AAPL")], ["forex", "crypto", "stock"])
+        self.assertEqual(P.ticker({"symbols": ["C:EURUSD"]}, "EURUSD"), "C:EURUSD")
+
+    def test_ccxt_symbols(self):
+        from engine.collector.plugins import ccxtsrc
+        self.assertEqual([ccxtsrc.stored(x) for x in ("BTC/USDT", "ETH/USD:USD", "1000PEPE/USDT:USDT")], ["BTCUSDT", "ETHUSD", "1000PEPEUSDT"])
+
+    def test_settings_keys_encrypted_and_masked(self):
+        from engine.collector import core
+        s = core._plugin_settings({}, {"polygon": {"enabled": True, "key": "secret-key", "symbols": "c:eurusd aapl", "rate": 0}})
+        self.assertNotEqual(s["polygon"]["key"], "secret-key")   # stored encrypted
+        self.assertEqual(s["polygon"]["symbols"], ["C:EURUSD", "AAPL"])
+        self.assertEqual(s["polygon"]["rate"], 1.0)
+        self.assertEqual(core.plugin_cfg({"plugins": s}, "polygon")["key"], "secret-key")
+        self.assertEqual(core._masked({"plugins": s})["plugins"]["polygon"]["key"], core.MASK)
+        again = core._plugin_settings(s, {"polygon": {"key": core.MASK, "enabled": False}})   # the mask keeps the key
+        self.assertEqual(again["polygon"]["key"], s["polygon"]["key"])
+        self.assertEqual(core._plugin_settings({}, {"hyperliquid": {"symbols": ["kPEPE", "BTC"]}})["hyperliquid"]["symbols"], ["kPEPE", "BTC"])
+        with self.assertRaises(ValueError):
+            core._plugin_settings({}, {"ccxt": {"enabled": True}})   # CCXT needs an exchange
+        with self.assertRaises(ValueError):
+            core._plugin_settings({}, {"alpaca": {"feed": "x"}})

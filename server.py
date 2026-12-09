@@ -386,7 +386,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and not what:
                 return self._json(collector.status())
             if method == "PUT" and not what:
-                return self._json({"settings": collector.save_settings(self._body())})
+                return self._json({"settings": collector._masked(collector.save_settings(self._body()))})
             if method == "POST" and what == "terms":
                 b = self._body()
                 if not b.get("accept"):
