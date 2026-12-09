@@ -56,7 +56,7 @@ _COLS = ("id, symbol, tf, kind, cond, spec, frequency, message, channels, active
 
 
 MAX_ALSO = 4
-INDICATOR_KEYS = ("type", "params", "plot", "target", "name", "script_id", "tz")
+INDICATOR_KEYS = ("type", "params", "plot", "target", "name", "script_id", "tz", "src")
 
 
 # --------------------------------------------------------------------------- geometry
@@ -199,9 +199,17 @@ def _smartfib_htf(tf: str) -> list[str]:
     return [t for t in ("15m", "1h", "4h", "1D", "1W") if t in market.TIMEFRAMES and market.TIMEFRAMES[t] >= 4 * sec][:2]
 
 
-def _indicator_plots(alert: dict, raw_bars: list[list]) -> dict | None:
+def _indicator_plots(alert: dict, raw_bars: list[list], depth: int = 0) -> dict | None:
     spec = alert["spec"]
     req = {"params": spec.get("params") or {}, "tz": int(spec.get("tz", 0))}
+    src = spec.get("src")
+    if isinstance(src, dict) and depth < 5:   # its source is another indicator's plot (roadmap 30): that one first
+        sp = _indicator_plots({**alert, "spec": {**src, "tz": spec.get("tz", 0)}}, raw_bars, depth + 1)
+        if sp is None:
+            return None
+        if src.get("plot") not in sp:
+            raise ValueError(f"the source indicator has no plot {src.get('plot')}")
+        req["source"] = sp[src["plot"]]
     if spec.get("type") == "custom":
         sc = store.get_script(alert["user_id"], str(spec.get("script_id", "")))
         if not sc:

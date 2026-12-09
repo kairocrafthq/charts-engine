@@ -5,7 +5,16 @@ import { detectPatterns, KINDS as PATTERN_KINDS } from './patterns.js';
 
 const SOURCES = ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4'];
 
+// Another indicator's plot as the source (roadmap 30): 'ind:<instance id>:<plot key>'. Its values come with the
+// bars (bars.src[s], lined up with them: computeIndicator in app.js, the alerts' evaluators).
+export const isIndSource = (s) => typeof s === 'string' && s.startsWith('ind:');
+export function parseIndSource(s) {
+  const [, id, ...k] = s.split(':');
+  return { id, plot: k.join(':') };
+}
+
 export function src(bars, s = 'close') {
+  if (isIndSource(s)) return bars.src?.[s] || bars.map(() => null);
   switch (s) {
     case 'open': return bars.map(b => b.open);
     case 'high': return bars.map(b => b.high);
@@ -86,9 +95,9 @@ function stdev(a, n, mean) {
   const out = new Array(a.length).fill(null);
   for (let i = n - 1; i < a.length; i++) {
     if (mean[i] == null) continue;
-    let s = 0;
-    for (let j = 0; j < n; j++) s += (a[i - j] - mean[i]) ** 2;
-    out[i] = Math.sqrt(s / n);
+    let s = 0, ok = true;
+    for (let j = 0; j < n; j++) { const v = a[i - j]; if (v == null) { ok = false; break; } s += (v - mean[i]) ** 2; }
+    if (ok) out[i] = Math.sqrt(s / n);
   }
   return out;
 }
@@ -123,8 +132,9 @@ function maByType(type, a, n) {
 }
 
 function rsiCalc(a, n) {
-  const up = a.map((v, i) => i === 0 ? null : Math.max(v - a[i - 1], 0));
-  const dn = a.map((v, i) => i === 0 ? null : Math.max(a[i - 1] - v, 0));
+  // null where a value or the one before is missing (an indicator as the source starts with nulls)
+  const up = a.map((v, i) => i === 0 || v == null || a[i - 1] == null ? null : Math.max(v - a[i - 1], 0));
+  const dn = a.map((v, i) => i === 0 || v == null || a[i - 1] == null ? null : Math.max(a[i - 1] - v, 0));
   const ru = rma(up, n), rd = rma(dn, n);
   return ru.map((u, i) => u == null || rd[i] == null ? null : rd[i] === 0 ? 100 : 100 - 100 / (1 + u / rd[i]));
 }

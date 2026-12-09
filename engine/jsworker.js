@@ -103,6 +103,8 @@ function handle(req) {
   for (const p of def.params) params[p.k] = req.params?.[p.k] ?? p.d;
   // higher timeframes' bars for the indicators that use them (Auto Smart Fib): {tf: rows}
   const htf = Object.entries(req.htf || {}).map(([tf, rows]) => ({ tf, bars: rows.map(r => ({ time: r[0] + tz, open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] })) }));
+  // another indicator's plot as the source (roadmap 30: engine/alerts.py computes it first, on the same bars)
+  if (Array.isArray(req.source) && typeof params.source === 'string' && params.source.startsWith('ind:')) bars.src = { [params.source]: req.source };
   const plots = def.calc(bars, params, { htf });
   delete plots._up;
   return { plots, shapes: [] };
