@@ -16,10 +16,11 @@ from . import ch, datasources, live
 
 MAX_ROWS = 60000
 # built-in indicators (static/js/indicators.js, `data`) -> the kind they read
-DATA_TYPES = {"oi": "metrics", "oichg": "metrics", "lsr": "metrics", "funding": "funding", "liq": "liq"}
+DATA_TYPES = {"oi": "metrics", "oichg": "metrics", "lsr": "metrics", "funding": "funding", "liq": "liq", "bookdepth": "depth"}
 # the bar fields of each kind, in the order of the point columns after the time (static/js/flow.js FIELDS)
 FIELDS = {"metrics": ["oi", "oiUsd", "topAcc", "topPos", "lsr"], "funding": ["funding", "fundingMark"],
-          "liq": ["liqLongUsd", "liqLongCount", "liqShortUsd", "liqShortCount"]}
+          "liq": ["liqLongUsd", "liqLongCount", "liqShortUsd", "liqShortCount"],
+          "depth": ["depthBid1", "depthAsk1", "depthBid2", "depthAsk2", "depthBid5", "depthAsk5"]}
 
 _lock = threading.Lock()
 _have: dict = {}    # source id -> (time, {kind}, liq coverage (first, last))
@@ -111,6 +112,7 @@ def series(key: str, tf: str, kind: str, frm: int, to: int) -> dict:
                bar's close (t = its time; below 5m the raw 5m snapshots); 0 = missing
       funding  [t, rate, mark_price]: settlements (and the one before frm)
       liq      [t, long_usd, long_count, short_usd, short_count]: per bar open time
+      depth    [t, bid 1 %, ask 1 %, bid 2 %, ask 2 %, bid 5 %, ask 5 %] (notional): per bar the last snapshot up to its close
     plus `cover` [first, last] of the data (liq: times in it without a row had no liquidations)."""
     r = datasources.resolve(key)
     if not r:
@@ -118,7 +120,7 @@ def series(key: str, tf: str, kind: str, frm: int, to: int) -> dict:
     src, sym = r
     if tf not in datasources.APP_TFS:
         raise ValueError("Unknown timeframe")
-    if kind not in ("metrics", "funding", "liq"):
+    if kind not in ("metrics", "funding", "liq", "depth"):
         raise ValueError("Unknown kind")
     if kind not in available(src):
         return {"kind": kind, "points": [], "available": False}
@@ -127,7 +129,7 @@ def series(key: str, tf: str, kind: str, frm: int, to: int) -> dict:
     if to <= frm:
         return {"kind": kind, "points": [], "available": True}
     # bound the scan: at most MAX_ROWS raw rows
-    step = {"metrics": 300, "liq": 60, "funding": 3600}[kind]
+    step = {"metrics": 300, "liq": 60, "funding": 3600, "depth": 30}[kind]
     frm = max(frm, to - MAX_ROWS * max(step, sec))
     p = {"s": sym, "a": frm, "z": to}
     T = _t(src, kind)
@@ -143,6 +145,17 @@ def series(key: str, tf: str, kind: str, frm: int, to: int) -> dict:
             sql = (f"SELECT toUInt32(max(timestamp)), {agg} FROM {T} FINAL WHERE symbol = {{s:String}} "
                    f"AND timestamp > toDateTime({{a:UInt32}}) AND timestamp <= toDateTime({{z:UInt32}}) "
                    f"GROUP BY {_bucket(tf, 'timestamp - 1')} AS b ORDER BY b")
+        cover_sql = f"SELECT toUInt32(min(timestamp)), toUInt32(max(timestamp)) FROM {T} WHERE symbol = {{s:String}}"
+    elif kind == "depth":
+        # each snapshot's notional within ±1 / 2 / 5 %; per bar the last snapshot up to its close
+        piv = ", ".join(f"sumIf(notional, percentage = {p}) AS c{i}" for i, p in enumerate((-1, 1, -2, 2, -5, 5)))
+        inner = (f"SELECT timestamp, {piv} FROM {T} FINAL WHERE symbol = {{s:String}} AND timestamp > toDateTime({{a:UInt32}}) - 60 "
+                 f"AND timestamp <= toDateTime({{z:UInt32}}) GROUP BY timestamp")
+        if sec < 60:
+            sql = f"SELECT toUInt32(timestamp), c0, c1, c2, c3, c4, c5 FROM ({inner}) ORDER BY timestamp"
+        else:
+            agg = ", ".join(f"argMax(c{i}, timestamp)" for i in range(6))
+            sql = f"SELECT toUInt32(max(timestamp)), {agg} FROM ({inner}) WHERE timestamp > toDateTime({{a:UInt32}}) GROUP BY {_bucket(tf, 'timestamp - 1')} AS b ORDER BY b"
         cover_sql = f"SELECT toUInt32(min(timestamp)), toUInt32(max(timestamp)) FROM {T} WHERE symbol = {{s:String}}"
     elif kind == "funding":
         sql = (f"SELECT toUInt32(funding_time), funding_rate, mark_price FROM {T} FINAL WHERE symbol = {{s:String}} "
@@ -306,5 +319,5 @@ def columns(key: str, tf: str, kind: str, rows: list[list]) -> dict:
             continue
         for x, f in enumerate(names):
             v = pts[j][x + 1]
-            out[f][i] = (v if v > 0 else None) if kind == "metrics" else v
+            out[f][i] = (v if v > 0 else None) if kind in ("metrics", "depth") else v
     return out

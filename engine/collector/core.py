@@ -31,6 +31,7 @@ DEFAULTS = {
     "trades_symbols": [], "trades_days": 30,
 }
 MAX_TRADES_SYMBOLS = 20
+PER_SYMBOL = ("trades", "book")   # datasets for the trades symbols only, kept trades_days days
 SOURCE_NAME = "Binance (collector)"
 
 _lock = threading.RLock()
@@ -256,14 +257,13 @@ _planned: dict = {}   # (symbol, dataset) -> the start its whole history was pla
 
 def _mark(s: dict, ds: str) -> str:
     """What a (symbol, dataset)'s whole history was planned from: a change plans it again."""
-    return f"{s['start']}/{s['trades_days']}" if ds == "trades" else s["start"]
+    return f"{s['start']}/{s['trades_days']}" if ds in PER_SYMBOL else s["start"]
 
 
 def _pairs(s: dict, syms: list[str]) -> list[tuple]:
     """(symbol, dataset) to backfill: the universe's datasets, and trades only for the trades list."""
-    out = [(x, d) for x in syms for d in s["datasets"] if d != "trades"]
-    if "trades" in s["datasets"]:
-        out += [(x, "trades") for x in s["trades_symbols"]]
+    out = [(x, d) for x in syms for d in s["datasets"] if d not in PER_SYMBOL]
+    out += [(x, d) for d in PER_SYMBOL if d in s["datasets"] for x in s["trades_symbols"]]
     return out
 
 
@@ -278,7 +278,7 @@ def _backfill(s: dict, syms: list[str]) -> None:
     for sym, ds in _pairs(s, syms):
         full = _planned.get((sym, ds)) != _mark(s, ds)
         start = s["start"] if full else max(s["start"], recent)
-        if ds == "trades":   # its own window: the last trades_days days
+        if ds in PER_SYMBOL:   # their own window: the last trades_days days
             start = max(start, (now - timedelta(days=s["trades_days"])).strftime("%Y-%m-%d"))
         if ds not in vision.PATHS or any(_st["foreign"].get(t) for t in schema.DATASETS[ds]):
             continue
@@ -538,10 +538,10 @@ def _register(s: dict) -> None:
 # ------------------------------------------------------------------ the run
 def _retention(s: dict) -> None:
     """The trades table keeps the days from trades_days ago on (a ClickHouse TTL: whole daily partitions dropped)."""
-    if _st["foreign"].get("footprint_1m") or _st.get("ttl") == (s["database"], s["trades_days"]):
+    if _st.get("ttl") == (s["database"], s["trades_days"]):
         return
     # whole days, as the backfill loads them (from the day trades_days ago): a day goes after its last one
-    for t in schema.DATASETS["trades"]:
+    for t in schema.DATASETS["trades"] + schema.DATASETS["book"]:
         if not _st["foreign"].get(t):
             _client().execute(f"ALTER TABLE {_t(t)} MODIFY TTL toStartOfDay(timestamp) + INTERVAL {int(s['trades_days']) + 1} DAY")
     _st["ttl"] = (s["database"], s["trades_days"])

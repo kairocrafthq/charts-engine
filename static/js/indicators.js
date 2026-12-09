@@ -340,6 +340,22 @@ export const INDICATORS = {
       return { ratio: r, ma: p.ma > 0 ? sma(r, p.ma) : r.map(() => null) };
     },
   },
+  bookdepth: {
+    // the order book's notional within ±N % of the price (snapshots every 30 s, a User Engine collecting the symbol's
+    // book dataset; a day behind): bids above zero, asks below; the imbalance (bids − asks) / (bids + asks) optional
+    name: 'Order Book Depth', short: 'Depth', overlay: false, data: 'depth', format: 'volume',
+    params: [P('band', 'Within', '1%', { opts: ['1%', '2%', '5%'] }), P('show', 'Show', 'Bids / asks', { opts: ['Bids / asks', 'Imbalance %'] })],
+    plots: [{ k: 'bids', l: 'Bids', c: '#26a69a', kind: 'histogram' }, { k: 'asks', l: 'Asks', c: '#ef5350', kind: 'histogram' }, L('imb', 'Imbalance %', '#2962ff')],
+    levels: [0],
+    calc: (b, p) => {
+      const n = p.band[0], bid = b.map(x => x['depthBid' + n] ?? null), ask = b.map(x => x['depthAsk' + n] ?? null);
+      const imb = p.show === 'Imbalance %';
+      return {
+        bids: bid.map(v => (imb ? null : v)), asks: ask.map(v => (imb || v == null ? null : -v)),
+        imb: bid.map((v, i) => (!imb || v == null || ask[i] == null || v + ask[i] <= 0 ? null : 100 * (v - ask[i]) / (v + ask[i]))),
+      };
+    },
+  },
   liq: {
     name: 'Liquidations', short: 'Liq', overlay: false, data: 'liq', format: 'volume',
     params: [P('unit', 'Unit', 'USD', { opts: ['USD', 'Count'] })],

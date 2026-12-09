@@ -22,9 +22,10 @@ PATHS = {
     "funding": ("data/futures/um/{period}/fundingRate/{symbol}/", "fundingRate"),
     "metrics": ("data/futures/um/{period}/metrics/{symbol}/", "metrics"),
     "trades": ("data/futures/um/{period}/aggTrades/{symbol}/", "aggTrades"),
+    "book": ("data/futures/um/{period}/bookDepth/{symbol}/", "bookDepth"),
 }
 # aggTrades: daily files only (a month of a large symbol is gigabytes unzipped)
-PERIODS = {"klines": ("monthly", "daily"), "funding": ("monthly",), "metrics": ("daily",), "trades": ("daily",)}
+PERIODS = {"klines": ("monthly", "daily"), "funding": ("monthly",), "metrics": ("daily",), "trades": ("daily",), "book": ("daily",)}
 
 
 class VisionError(Exception):
@@ -161,4 +162,7 @@ def parse(dataset: str, symbol: str, data: bytes) -> dict:
             out.append({"symbol": symbol, "timestamp": _ts(r[0]), "oi": g(2), "oi_usd": g(3), "top_account_lsr": g(4),
                         "top_position_lsr": g(5), "global_lsr": g(6), "taker_buy_sell_ratio": g(7)})
         return {"futures_metrics_5m": out}
+    if dataset == "book":   # timestamp (text), percentage, depth, notional
+        return {"book_depth": [{"symbol": symbol, "timestamp": _ts(r[0]), "percentage": float(r[1]), "depth": float(r[2]),
+                                "notional": float(r[3])} for r in _rows(data)]}
     raise ValueError(dataset)

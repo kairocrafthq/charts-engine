@@ -66,6 +66,9 @@ export const DERIVATIVES = {
   liq_long: ['liq', 'liqLongUsd'], liq_short: ['liq', 'liqShortUsd'], liq_long_count: ['liq', 'liqLongCount'],
   liq_short_count: ['liq', 'liqShortCount'], taker_buy: ['taker', 'takerBuy'], delta: ['taker', 'takerBuy'],
   taker_ratio: ['taker', 'takerBuy'],
+  // order book notional within ±1 / 2 / 5 % (a User Engine collecting the symbol's book dataset)
+  depth_bid_1: ['depth', 'depthBid1'], depth_ask_1: ['depth', 'depthAsk1'], depth_bid_2: ['depth', 'depthBid2'],
+  depth_ask_2: ['depth', 'depthAsk2'], depth_bid_5: ['depth', 'depthBid5'], depth_ask_5: ['depth', 'depthAsk5'],
 };
 
 const mathApi = {};

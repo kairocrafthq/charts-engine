@@ -34,6 +34,7 @@ const FLOW_KINDS = [
   ['metrics', 'Open interest, long / short ratios', 'futures_metrics_5m', 'symbol, timestamp, oi, oi_usd, top_account_lsr, top_position_lsr, global_lsr (5m snapshots)'],
   ['funding', 'Funding rates', 'funding_rates', 'symbol, funding_time, funding_rate, mark_price'],
   ['liq', 'Liquidations', 'liquidations_1m', 'symbol, timestamp, long_usd, long_count, short_usd, short_count (per minute)'],
+  ['depth', 'Order book depth (±1 / 2 / 5 %)', 'book_depth', 'symbol, timestamp, percentage, notional (snapshots; the collector\'s book dataset)'],
   ['footprint', 'Footprint on history (takers\' volume per minute and price)', 'footprint_1m', 'symbol, timestamp, price, buy, sell (per minute and price; the collector\'s trades)'],
 ];
 export function datasourceEditor(body, api) {
