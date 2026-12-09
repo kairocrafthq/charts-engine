@@ -19,8 +19,22 @@ the cloud, a pairing with your account and a licence; ClickHouse holds the marke
 <li data-check="cloud"><span class="dot"></span><div><strong>The cloud</strong><div class="muted small" data-testid="setup-cloud">…</div></div></li>
 <li data-check="paired"><span class="dot"></span><div><strong>Paired with your account</strong><div class="muted small" data-testid="setup-paired">…</div></div></li>
 <li data-check="licence"><span class="dot"></span><div><strong>Licence</strong><div class="muted small" data-testid="setup-licence">…</div></div></li>
-<li data-check="clickhouse"><span class="dot"></span><div><strong>ClickHouse (market history)</strong><div class="muted small" data-testid="setup-clickhouse">…</div></div></li>
+<li data-check="clickhouse"><span class="dot"></span><div><strong>ClickHouse (the engine's own store)</strong><div class="muted small" data-testid="setup-clickhouse">…</div></div></li>
+<li data-check="sources"><span class="dot"></span><div><strong>Data sources (market history)</strong><div class="muted small" data-testid="setup-sources">…</div></div></li>
 </ol>
+<section id="settings" hidden data-testid="setup-settings">
+<h2>Settings</h2>
+<div id="signed-out">
+<p class="measure">The engine's data sources (your ClickHouse servers and their tables) are changed here, signed in with
+the account the engine is paired with.</p>
+<button class="btn primary" id="signin" type="button" data-testid="setup-signin">Sign in with your account</button>
+</div>
+<div id="signed-in" hidden>
+<p class="small"><span data-testid="setup-signed-in"></span> · <a href="#" id="signout" data-testid="setup-signout">Sign out</a></p>
+<h3>Data sources</h3>
+<div id="ds" class="ds-root" data-testid="setup-ds"></div>
+</div>
+</section>
 <section id="pair" class="measure" hidden>
 <h2>Pair with your account</h2>
 <ol class="steps">

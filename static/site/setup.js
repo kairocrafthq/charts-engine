@@ -1,6 +1,9 @@
+import { datasourceEditor, toast } from './datasources.js';
 // the engine's API next to this script: works behind a path prefix too (e.g. <app origin>/my-engine/)
 const API = new URL('../api/', import.meta.url).href;
-// The User Engine's setup page: its checks and pairing with a one-time code from the app.
+// The User Engine's setup page: its checks, pairing with a one-time code from the app, and its settings (the data
+// sources) after signing in with the cloud account: the cloud's app asks the user, then sends back a token bound to
+// this engine (#token=…), kept in this tab only.
 const $ = (s) => document.querySelector(s);
 const set = (check, ok, text) => {
   const li = document.querySelector(`[data-check=${check}]`);
@@ -19,8 +22,60 @@ async function load() {
   set('clickhouse', !!c.ok, c.ok ? `Connected, ${c.tables} market tables` : `Not reachable: ${c.error || ''}. Start the bundled ClickHouse (docker compose up -d clickhouse) or set CH_URL.`);
   $('#pair').hidden = s.paired || s.env_key;
   $('#token-note').hidden = !s.setup_token || !!new URLSearchParams(location.search).get('token');
+  set('sources', s.sources > 0, s.sources > 0 ? `${s.sources} enabled` : 'None yet: add one under Settings (signed in)');
   $('[data-testid=setup-version]').textContent = `API ${s.api} · build ${s.build || '?'}`;
+  status = s;
+  settings();
 }
+
+// ---- settings: signed in with the cloud account (the engine's owner)
+let status = null;
+const TOKEN_KEY = 'engine.settings.token';
+const claims = (t) => { try { return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch { return null; } };
+function token() {
+  const t = sessionStorage.getItem(TOKEN_KEY);
+  const c = t && claims(t);
+  if (!c || c.exp * 1000 < Date.now() + 10_000 || (status?.engine_id && c.eng !== status.engine_id)) { sessionStorage.removeItem(TOKEN_KEY); return null; }
+  return t;
+}
+{   // back from the cloud's sign-in: the token in the fragment (never sent to a server), then out of the address bar
+  const m = /[#&]token=([^&]+)/.exec(location.hash);
+  if (m) { sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); }
+}
+async function call(method, path, body) {
+  const r = await fetch(API + path, { method, headers: { Authorization: 'Bearer ' + token(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { sessionStorage.removeItem(TOKEN_KEY); settings(); }
+  if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
+  return j;
+}
+const dsApi = {
+  list: () => call('GET', 'admin/datasources'),
+  test: (cfg) => call('POST', 'admin/datasources/test', cfg),
+  discover: (cfg) => call('POST', 'admin/datasources/discover', cfg),
+  save: async (cfg) => { const r = await call('POST', 'admin/datasources', cfg); load(); return r; },
+  remove: async (id) => { const r = await call('DELETE', 'admin/datasources/' + encodeURIComponent(id)); load(); return r; },
+};
+let shown = false;
+function settings() {
+  const ready = !!(status && status.paired && status.licence?.ok && status.engine_id);
+  $('#settings').hidden = !ready;
+  if (!ready) return;
+  const t = token();
+  $('#signed-out').hidden = !!t;
+  $('#signed-in').hidden = !t;
+  if (!t) { shown = false; return; }
+  const c = claims(t);
+  $('[data-testid=setup-signed-in]').textContent = `Signed in as ${c.dn || c.name}, until ${new Date(c.exp * 1000).toLocaleTimeString()}`;
+  if (!shown) { shown = true; datasourceEditor($('#ds'), dsApi); }
+}
+$('#signin').addEventListener('click', () => {
+  if (!status?.cloud_public_url) { toast('CLOUD_PUBLIC_URL is not set on this engine', 'error'); return; }
+  const back = location.href.split('#')[0];
+  location.href = `${status.cloud_public_url}/app?engine_signin=${encodeURIComponent(status.engine_id)}&return=${encodeURIComponent(back)}`;
+});
+$('#signout').addEventListener('click', (e) => { e.preventDefault(); sessionStorage.removeItem(TOKEN_KEY); $('#ds').replaceChildren(); settings(); });
 
 $('#pair-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();

@@ -31,6 +31,8 @@ PORT = int(os.environ.get("PORT", "8080"))
 
 # The cloud: its API (users' definitions, results, the licence), the engine's key and the UI's origin
 CLOUD_URL = os.environ.get("CLOUD_URL", "").rstrip("/")
+# the cloud's address in the browser (the setup page's "Sign in with your account"); default CLOUD_URL
+CLOUD_PUBLIC_URL = (os.environ.get("CLOUD_PUBLIC_URL", "").strip() or CLOUD_URL).rstrip("/")
 ENGINE_KEY = os.environ.get("ENGINE_KEY", "").strip()                   # else paired from the setup page
 SETUP_TOKEN = os.environ.get("SETUP_TOKEN", "").strip()                 # the setup page pairs only with it
 ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]

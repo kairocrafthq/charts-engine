@@ -52,7 +52,8 @@ def user_from_bearer(headers) -> User | None:
     u = User(id=str(claims["sub"]), username=str(claims.get("name") or ""), display_name=str(claims.get("dn") or ""),
                   email="", is_admin=bool(claims.get("adm")), auth_provider="cloud", plan=str(claims.get("plan") or ""),
                   plan_name=str(claims.get("plan_name") or ""),
-                  limits=claims.get("limits") if isinstance(claims.get("limits"), dict) else {})
+                  limits=claims.get("limits") if isinstance(claims.get("limits"), dict) else {},
+                  engine=str(claims.get("eng") or ""))
     if len(_verified) > 5000:
         _verified.clear()
     _verified[token] = (float(claims["exp"]), u)

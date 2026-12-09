@@ -13,3 +13,4 @@ class User:
     plan: str = ''
     plan_name: str = ''
     limits: dict | None = None
+    engine: str = ''   # set when signed in on this engine's own page (its settings): the engine id the token is for

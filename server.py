@@ -231,6 +231,9 @@ class Handler(BaseHTTPRequestHandler):
         if route == "admin":   # the engine's data sources, collector and exchange budget: its account's users
             if not engine_owner:
                 raise HttpError(403, "Forbidden")
+            # its data sources: only signed in on this engine's own page (a token the cloud bound to this engine)
+            if parts[1:2] == ["datasources"] and (not user.engine or user.engine != lic.get("engine_id")):
+                raise HttpError(403, "Sign in on this engine's page (its address) to change its data sources")
             return self._admin(method, parts[1:], q, uid)
 
         # ---- market data
@@ -423,7 +426,8 @@ def setup_status() -> dict:
     data). No account names: the page answers anyone who reaches the engine."""
     st = cloudrpc.status(fresh=True)
     lic = licence.status()
-    out = {**version_info(), "cloud_url": config.CLOUD_URL, "paired": bool(st["paired"] and st["users"]),
+    out = {**version_info(), "cloud_url": config.CLOUD_URL, "cloud_public_url": config.CLOUD_PUBLIC_URL,
+           "engine_id": lic.get("engine_id") or "", "paired": bool(st["paired"] and st["users"]),
            "setup_token": bool(config.SETUP_TOKEN),
            "env_key": bool(st.get("env")), "cloud_error": st.get("error") or "",
            "licence": {k: lic.get(k) for k in ("ok", "plan", "exp", "error")}}
@@ -432,6 +436,7 @@ def setup_status() -> dict:
         out["clickhouse"] = {"ok": True, "tables": int(n[0]["n"]) if n else 0}
     except Exception as e:   # noqa: BLE001
         out["clickhouse"] = {"ok": False, "error": str(e)[:200]}
+    out["sources"] = len(datasources.sources())   # enabled data sources (their details: signed in, below)
     return out
 
 

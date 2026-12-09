@@ -23,6 +23,7 @@ services:
       ENGINE_KEY: ${ENGINE_KEY:-}
       SETUP_TOKEN: ${SETUP_TOKEN:-}   # the setup page pairs only with it (the installer prints the link)
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://charts.kairocraft.io}
+      CLOUD_PUBLIC_URL: ${CLOUD_PUBLIC_URL:-https://charts.kairocraft.io}   # the setup page's sign-in (its settings)
       BACKTESTER_URL: http://backtester:8090
       ENGINE_DATA_DIR: /data
       CH_URL: ${CH_URL:-http://clickhouse:8123}

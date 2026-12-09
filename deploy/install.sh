@@ -54,6 +54,7 @@ if [ ! -f .env ]; then
     echo "COMPOSE_PROFILES=$profiles"
     echo "CLOUD_URL=${CLOUD_URL:-https://api.charts.kairocraft.io}"
     echo "ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-https://charts.kairocraft.io}"
+    echo "CLOUD_PUBLIC_URL=${CLOUD_PUBLIC_URL:-https://charts.kairocraft.io}"
     echo "CH_URL=${CH_URL:-http://clickhouse:8123}"
     echo "CH_USER=${CH_USER:-engine}"
     echo "CH_PASSWORD=${CH_PASSWORD:-$(rand)}"

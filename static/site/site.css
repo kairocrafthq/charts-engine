@@ -154,3 +154,31 @@ code { font-family: var(--mono); font-size: 0.9em; background: var(--surface); p
 .sbar { flex: 1; max-width: 8px; border-radius: 2px; background: var(--up); }
 .sbar.warn { background: #f0b90b; }
 .sbar.bad { background: var(--down); }
+
+/* the setup page's settings: the data sources editor (static/site/datasources.js) */
+#settings { margin-top: var(--s5, 32px); }
+.ds-root { margin-top: 8px; }
+.ds-root input, .ds-root select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; min-width: 0; }
+.ds-root input[type=checkbox] { width: auto; justify-self: start; }
+.btn.small { padding: 4px 10px; font-size: 0.9em; }
+.btn.ghost { background: transparent; }
+.btn.danger { color: var(--down); }
+.btn.icon { padding: 2px 8px; }
+.help { color: var(--muted); font-size: 0.9em; margin: 6px 0; }
+.form-grid { display: grid; grid-template-columns: 170px 1fr; gap: 8px 12px; align-items: center; }
+.form-grid > div { display: flex; gap: 6px; flex-wrap: wrap; }
+.ds-list { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.ds-item { display: flex; gap: 10px; align-items: center; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.ds-pfx { font-family: var(--mono); font-weight: 600; color: var(--strong); }
+.wl-empty { color: var(--muted); padding: 8px 0; }
+.table-wrap { overflow-x: auto; }
+.ds-tables { border-collapse: collapse; width: 100%; margin: 6px 0; }
+.ds-tables th, .ds-tables td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.ok-box { color: var(--up); }
+.err-box { color: var(--down); }
+.up { color: var(--up); }
+.down { color: var(--down); }
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--surface-2); color: var(--strong); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 16px; z-index: 10; }
+.toast.error { border-color: var(--down); }
+.toast.ok { border-color: var(--up); }
+@media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
