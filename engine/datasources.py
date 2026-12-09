@@ -26,7 +26,8 @@ APP_TFS = {
 # order flow / derivatives tables (engine/flow.py, backtester/bt/flow.py): kind -> default name, required columns.
 # A source's `flow` maps a kind to its table; a missing kind uses the default name, "" turns the kind off.
 FLOW_TABLES = {"taker": "klines_1m_flow", "metrics": "futures_metrics_5m", "funding": "funding_rates",
-               "liq": "liquidations_1m", "footprint": "footprint_1m", "depth": "book_depth"}
+               "liq": "liquidations_1m", "footprint": "footprint_1m", "depth": "book_depth",
+               "seconds": "klines_1s"}
 FLOW_COLUMNS = {
     "taker": ("symbol", "timestamp", "taker_buy_volume"),
     "metrics": ("symbol", "timestamp", "oi", "oi_usd", "top_account_lsr", "top_position_lsr", "global_lsr"),
@@ -36,6 +37,8 @@ FLOW_COLUMNS = {
     "footprint": ("symbol", "timestamp", "price", "buy", "sell"),
     # order book depth snapshots (the collector's book dataset, Vision bookDepth)
     "depth": ("symbol", "timestamp", "percentage", "notional"),
+    # 1-second bars (the collector's trades): seconds charts with history
+    "seconds": ("symbol", "timestamp", "open", "high", "low", "close", "volume", "taker_buy_volume"),
 }
 
 

@@ -188,6 +188,33 @@ def series(key: str, tf: str, kind: str, frm: int, to: int) -> dict:
 # futures_metrics_5m is about a day behind and funding_rates up to an hour: the alert engine fills the time after
 # ClickHouse's newest row from Binance's REST API (cached per symbol; the chart does the same in the browser).
 _tails: dict = {}   # (kind, symbol) -> (time, after, points)
+def seconds(key: str, n: int, to: int | None, limit: int) -> dict:
+    """Bars of n seconds (1–59) from the 1-second bars (klines_1s) before `to` (UTC s; none: now), the newest
+    `limit` (at most 5000): {bars: [[t, o, h, l, c, v, taker buy volume]], more}."""
+    r = datasources.resolve(key)
+    if not r:
+        raise ValueError(f"Unknown symbol: {key}")
+    src, sym = r
+    n, limit = int(n), max(1, min(int(limit or 1500), 5000))
+    if not 1 <= n <= 59:
+        raise ValueError("Seconds: 1 to 59")
+    if "seconds" not in available(src):
+        return {"bars": [], "more": False, "available": False}
+    T = _t(src, "seconds")
+    to = int(to) if to else int(time.time()) + n
+    rows = src.client.query_compact(
+        f"SELECT b, argMin(open, timestamp), max(high), min(low), argMax(close, timestamp), sum(volume), sum(taker_buy_volume) FROM ("
+        f"SELECT intDiv(toUInt32(timestamp), {n}) * {n} AS b, timestamp, open, high, low, close, volume, taker_buy_volume FROM {T} FINAL "
+        f"WHERE symbol = {{s:String}} AND timestamp < toDateTime({{z:UInt32}}) AND timestamp >= toDateTime({{z:UInt32}}) - {limit * n * 4}) "
+        f"GROUP BY b ORDER BY b DESC LIMIT {limit + 1}", {"s": sym, "z": to})
+    more = len(rows) > limit
+    bars = [[int(x[0])] + [float(v) for v in x[1:]] for x in reversed(rows[:limit])]
+    if not more and bars:   # older seconds beyond the scanned window
+        c = src.client.query_compact(f"SELECT count() FROM {T} WHERE symbol = {{s:String}} AND timestamp < toDateTime({{z:UInt32}})", {"s": sym, "z": bars[0][0]})
+        more = bool(c and int(c[0][0]))
+    return {"bars": bars, "more": more, "available": True}
+
+
 MAX_FP_BARS = 600
 MAX_FP_ROWS = 300_000
 

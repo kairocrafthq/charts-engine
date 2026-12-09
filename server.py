@@ -259,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
             if tf not in market.TIMEFRAMES:
                 raise HttpError(400, "Invalid timeframe")
             try:
+                if q.get("kind") == "seconds":   # seconds charts' history (the collector's 1-second bars)
+                    return self._json(flow.seconds(sym, int(q.get("n") or 1), int(q.get("to") or 0) or None, int(q.get("limit") or 1500)))
                 if q.get("kind") == "footprint":   # footprint on history (the collector's trades)
                     return self._json(flow.footprint(sym, tf, int(q.get("from") or 0), int(q.get("to") or 0), q.get("step") or 0))
                 return self._json(flow.series(sym, tf, q.get("kind", ""), int(q.get("from") or 0), int(q.get("to") or 0)))
