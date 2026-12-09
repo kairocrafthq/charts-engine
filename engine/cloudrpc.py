@@ -63,13 +63,23 @@ def ready() -> bool:
     return licence.ok()
 
 
+def _address() -> str:
+    """The engine's address for the account's other devices (access.py), sent with every call."""
+    try:
+        from . import access
+        return access.public_url()
+    except Exception:   # noqa: BLE001
+        return ""
+
+
 def _call_cloud(name: str, args: list, kwargs: dict, key: str | None = None):
     key = key or engine_key()
     if not config.CLOUD_URL or not key:
         raise RPCError("CLOUD_URL and an engine key must be set on a User Engine")
     body = json.dumps({"fn": name, "args": args, "kwargs": kwargs}, separators=(",", ":"), default=str).encode()
     req = urllib.request.Request(config.CLOUD_URL + "/api/engine/rpc", data=body, method="POST",
-                                 headers={"Content-Type": "application/json", "X-Engine-Key": key})
+                                 headers={"Content-Type": "application/json", "X-Engine-Key": key,
+                                          "X-Engine-Url": _address()})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             out = json.loads(r.read())

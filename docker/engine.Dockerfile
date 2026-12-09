@@ -7,6 +7,23 @@ WORKDIR /app
 # (the async dependencies, aiohttp / uvloop / zlib-ng, have no wheels for this Python and are not used)
 RUN pip install --no-cache-dir --no-deps ccxt==4.5.97 \
  && pip install --no-cache-dir "requests>=2.32,<3" certifi "cryptography>=50,<51" typing_extensions
+# Access from other devices (roadmap 25.13, engine/access.py): Tailscale (Funnel) and cloudflared, run by the engine
+ARG TARGETARCH=amd64
+ARG TAILSCALE_VERSION=1.106.4
+ARG CLOUDFLARED_VERSION=2026.12.0
+RUN python3 - <<PY
+import io, tarfile, urllib.request, os
+arch = "${TARGETARCH}"
+t = urllib.request.urlopen(f"https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE_VERSION}_{arch}.tgz").read()
+with tarfile.open(fileobj=io.BytesIO(t)) as z:
+    for m in z.getmembers():
+        if os.path.basename(m.name) in ("tailscale", "tailscaled"):
+            open("/usr/local/bin/" + os.path.basename(m.name), "wb").write(z.extractfile(m).read())
+c = urllib.request.urlopen(f"https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-{arch}").read()
+open("/usr/local/bin/cloudflared", "wb").write(c)
+for b in ("tailscale", "tailscaled", "cloudflared"):
+    os.chmod("/usr/local/bin/" + b, 0o755)
+PY
 COPY package.json server.py ./
 COPY engine ./engine
 COPY static ./static

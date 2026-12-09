@@ -18,10 +18,11 @@ from urllib.parse import parse_qs, urlparse
 
 from engine import alerts, ch, cloudrpc, config, datasources, flow, licence, live, market, paper, plans, screener, tokens, trading
 from engine.collector import core as collector, terms as collector_terms
+from engine import access
 
 
 MARKET_ROUTES = {"symbols", "timeframes", "bars", "flow", "quotes", "symbol", "listing", "screener", "backtest", "optimize"}
-ADMIN_ROUTES = {"datasources", "ratelimit", "collector"}   # the engine's own data sources, collector, exchange budget
+ADMIN_ROUTES = {"datasources", "ratelimit", "collector", "access"}   # the engine's own data sources, collector, exchange budget
 
 
 class HttpError(Exception):
@@ -169,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._api(method, url.path[5:].strip("/").split("/"), q)
             elif method == "GET" and url.path.rstrip("/") in ("", "/setup"):
                 self._static("/setup.html")     # the setup page
-            elif method == "GET" and url.path.startswith("/site/"):
+            elif method == "GET" and (url.path.startswith("/site/") or url.path == "/js/qr.js"):   # qr.js: the access QR code
                 self._static(url.path)
             else:
                 raise HttpError(404, "Not found")
@@ -353,6 +354,15 @@ class Handler(BaseHTTPRequestHandler):
         what = sub[0] if sub else ""
         if what == "collector":
             return self._collector(method, sub[1:], q, uid)
+        if what == "access":   # access from other devices (roadmap 25.13): Tailscale Funnel, Cloudflare Tunnel, own URL
+            try:
+                if method == "GET":
+                    return self._json(access.status())
+                if method == "PUT":
+                    access.save(self._body())
+                    return self._json(access.status())
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
         if what == "ratelimit" and method == "GET":
             return self._json({"usage": live.usage(), "budget": live.WEIGHT_BUDGET})
         if what == "datasources":
@@ -457,6 +467,7 @@ def main():
     trading.start_engine()
     licence.start_loop()     # the licence: from the last run, renewed every hour
     collector.start_loop()   # the market data collector (idle until started and its terms accepted)
+    access.start()           # access from other devices: the tunnel set on its page, if any
     srv = ThreadingHTTPServer((config.HOST, config.PORT), Handler)
     srv.daemon_threads = True
     print(f"User Engine: http://{config.HOST}:{config.PORT}", file=sys.stderr)

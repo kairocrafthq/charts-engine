@@ -88,6 +88,13 @@ browser (the app) ──bearer JWT──▶ engine ──▶ ClickHouse (market 
 - **ChartScript** (custom indicators) runs in `jsworker`: Node with no network, a read-only file system, no
   capabilities, as nobody. It uses the same JavaScript as the app (`static/js`).
 
+## Access from other devices
+
+Optional, on the engine's page (*Access from other devices*): Tailscale Funnel (an auth key), Cloudflare Tunnel (a
+tunnel token and its public hostname, service `http://localhost:8080`) or the engine's own address. The engine runs
+`tailscaled` / `cloudflared` itself (in its image), reports the address to your account and shows it as a QR code
+that opens the app on your phone with this engine.
+
 ## Market data
 
 The collector creates these tables in `CH_MARKET_DB` and marks them as its own. It writes only to tables it made.

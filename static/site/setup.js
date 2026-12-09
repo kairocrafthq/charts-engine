@@ -1,5 +1,6 @@
 import { datasourceEditor, toast } from './datasources.js';
 import { collectorPanel } from './collector.js';
+import { accessPanel } from './access.js';
 // the engine's API next to this script: works behind a path prefix too (e.g. <app origin>/my-engine/)
 const API = new URL('../api/', import.meta.url).href;
 // The User Engine's setup page: its checks, pairing with a one-time code from the app, and its settings (the data
@@ -68,6 +69,7 @@ const colApi = {
   refetch: (symbol, from, to) => call('POST', 'admin/collector/refetch', { symbol, from, to }),
   dropData: () => call('DELETE', 'admin/collector/data'),
 };
+const accApi = { status: () => call('GET', 'admin/access'), save: (s) => call('PUT', 'admin/access', s) };
 let shown = false;
 function settings() {
   const ready = !!(status && status.paired && status.licence?.ok && status.engine_id);
@@ -79,14 +81,14 @@ function settings() {
   if (!t) { shown = false; return; }
   const c = claims(t);
   $('[data-testid=setup-signed-in]').textContent = `Signed in as ${c.dn || c.name}, until ${new Date(c.exp * 1000).toLocaleTimeString()}`;
-  if (!shown) { shown = true; datasourceEditor($('#ds'), dsApi); collectorPanel($('#collector'), colApi); }
+  if (!shown) { shown = true; datasourceEditor($('#ds'), dsApi); collectorPanel($('#collector'), colApi); accessPanel($('#access'), accApi); }
 }
 $('#signin').addEventListener('click', () => {
   if (!status?.cloud_public_url) { toast('CLOUD_PUBLIC_URL is not set on this engine', 'error'); return; }
   const back = location.href.split('#')[0];
   location.href = `${status.cloud_public_url}/app?engine_signin=${encodeURIComponent(status.engine_id)}&return=${encodeURIComponent(back)}`;
 });
-$('#signout').addEventListener('click', (e) => { e.preventDefault(); sessionStorage.removeItem(TOKEN_KEY); $('#ds').replaceChildren(); $('#collector').replaceChildren(); settings(); });
+$('#signout').addEventListener('click', (e) => { e.preventDefault(); sessionStorage.removeItem(TOKEN_KEY); $('#ds').replaceChildren(); $('#collector').replaceChildren(); $('#access').replaceChildren(); settings(); });
 
 $('#pair-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
