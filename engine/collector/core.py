@@ -1,0 +1,621 @@
+"""The User Engine's market data collector: Binance USDT-M
+futures from Binance Vision into the engine's ClickHouse, caught up from REST, kept live from the websocket streams,
+reconciled against Vision and checked for gaps.
+
+Runs inside the engine (threads), so its REST calls share the engine's per-IP limiter (engine/live.py) and the
+user's charts come first: the collector sends a REST request only while the IP's used weight is under its ceiling
+(30 % while someone uses the engine, 60 % when idle). History comes from Vision (a CDN: no weight), live data from
+websockets (no weight). It starts only with the engine licensed and the collector's terms accepted by its account
+(recorded in the cloud: engine/collector/terms.py); it sends nothing else anywhere.
+"""
+import collections
+import json
+import threading
+import time
+import traceback
+from datetime import datetime, timedelta, timezone
+
+from .. import ch, config, live, localstore
+from . import schema, vision
+from .ws import WebSocket, WSClosed
+
+PROVIDER = "binance-futures"
+STREAM = "wss://fstream.binance.com/market/stream"
+TERMS_VERSION = "1"
+MAX_STREAMS = 200            # per websocket connection
+DEFAULTS = {
+    "enabled": False, "database": "", "datasets": ["klines", "funding", "metrics", "liquidations"],
+    "universe": "top", "top_n": 50, "symbols": [], "start": "", "live": True, "parallel": 3,
+    "ceiling_busy": 0.3, "ceiling_idle": 0.6, "register_source": True,
+}
+SOURCE_NAME = "Binance (collector)"
+
+_lock = threading.RLock()
+_st = {
+    "state": "off", "error": "", "started_at": 0, "files_done": 0, "files_total": 0, "files_failed": 0,
+    "bytes": 0, "rows": 0, "current": [], "queue": 0, "symbols": [], "catchup": "", "foreign": {},
+    "live": {"connections": 0, "streams": 0, "messages": 0, "last_message": 0, "reconnects": 0, "bars": 0, "liqs": 0},
+    "rest": {"calls": 0, "refused": 0, "events": []}, "source": "", "reconciled_at": 0,
+}
+_errors: collections.deque = collections.deque(maxlen=50)
+_activity = {"at": 0.0}
+_threads: dict = {}
+_stop = threading.Event()
+_wake = threading.Event()
+
+
+# ------------------------------------------------------------------ settings, terms
+def settings() -> dict:
+    row = next((r for r in localstore.rows("collector") if r.get("id") == "settings"), None) or {}
+    out = {**DEFAULTS, **{k: v for k, v in row.items() if k in DEFAULTS}}
+    out["database"] = out["database"] or config.CH_MARKET_DB
+    out["start"] = out["start"] or (datetime.now(timezone.utc) - timedelta(days=365)).strftime("%Y-%m-%d")
+    return out
+
+
+def save_settings(patch: dict) -> dict:
+    cur = settings()
+    new = dict(cur)
+    for k, v in (patch or {}).items():
+        if k not in DEFAULTS:
+            continue
+        if k == "datasets":
+            v = [d for d in v if d in schema.DATASETS]
+        elif k == "symbols":
+            v = sorted({str(s).strip().upper() for s in (v if isinstance(v, list) else str(v).replace(",", " ").split()) if str(s).strip()})[:500]
+        elif k == "universe" and v not in ("top", "all", "list"):
+            raise ValueError("universe: top, all or list")
+        elif k in ("top_n", "parallel"):
+            v = max(1, min(int(v), 1000 if k == "top_n" else 8))
+        elif k in ("ceiling_busy", "ceiling_idle"):
+            v = max(0.05, min(float(v), 0.8))
+        elif k == "start":
+            v = str(v)[:10]
+            datetime.strptime(v, "%Y-%m-%d")
+        elif k == "database":
+            v = str(v).strip()
+            if v and not v.replace("_", "").isalnum():
+                raise ValueError("database: letters, digits and _")
+        new[k] = v
+    localstore.upsert("collector", [{"id": "settings", **new}])
+    _wake.set()
+    return new
+
+
+_terms_cache = {"at": 0.0, "v": None}
+
+
+def terms_accepted(fresh: bool = False) -> dict | None:
+    """The account's acceptance of this terms version (asked from the cloud, cached 10 s)."""
+    if not fresh and time.time() - _terms_cache["at"] < 10:
+        return _terms_cache["v"]
+    from . import terms
+    from .. import cloudrpc
+    v = None
+    for uid in cloudrpc.owners() or []:
+        try:
+            t = terms.accepted(uid)
+        except Exception:   # noqa: BLE001
+            continue
+        if t and t.get("version") == TERMS_VERSION:
+            v = t
+            break
+    _terms_cache.update(at=time.time(), v=v)
+    return v
+
+
+def note_activity() -> None:
+    """A user is on the engine: the collector's REST ceiling drops to the busy share."""
+    _activity["at"] = time.time()
+
+
+# ------------------------------------------------------------------ helpers
+def _client() -> ch.Client:
+    return ch.app      # the engine's ClickHouse (CH_URL): its market tables
+
+
+def _db() -> str:
+    return settings()["database"]
+
+
+def _t(name: str) -> str:
+    return f"{schema.q(_db())}.{schema.q(name)}"
+
+
+def _err(msg: str) -> None:
+    _errors.appendleft({"at": int(time.time()), "msg": msg[:300]})
+    print(f"collector: {msg}")
+
+
+def _ceiling() -> float:
+    s = settings()
+    return s["ceiling_busy"] if time.time() - _activity["at"] < 300 else s["ceiling_idle"]
+
+
+def _rest(path: str):
+    """A REST GET within the collector's share of the IP's weight (waits for room; never retried in a loop)."""
+    lim = live.PROVIDERS[PROVIDER]["weight_limit"]
+    for _ in range(120):
+        u = live.usage().get(PROVIDER) or {}
+        fresh = time.time() - u.get("at", 0) < 60
+        if time.time() < u.get("until", 0):
+            _st["rest"]["events"] = (_st["rest"]["events"] + [{"at": int(time.time()), "what": "backing off (429 / 418)"}])[-20:]
+        elif not fresh or u.get("used", 0) < lim * _ceiling():
+            break
+        _st["rest"]["refused"] += 1
+        if _stop.wait(2):
+            raise live.LiveError("stopped")
+    else:
+        raise live.RateLimited("the collector's share of the API weight stays used")
+    _st["rest"]["calls"] += 1
+    return live._get(PROVIDER, path, timeout=30)
+
+
+def universe(s: dict) -> list[str]:
+    if s["universe"] == "list":
+        return list(s["symbols"])
+    syms = live.symbols(PROVIDER)
+    assets = live._assets(PROVIDER) if hasattr(live, "_assets") else {}
+    perp = [x for x in syms if (assets.get(x) or ("", "USDT", "PERPETUAL"))[1:] == ("USDT", "PERPETUAL")]
+    if s["universe"] == "all":
+        return perp
+    tick = live.tickers(PROVIDER)
+    return sorted(perp, key=lambda x: -(tick.get(x) or {}).get("qvol", 0))[:s["top_n"]]
+
+
+def _aggregate(symbol: str | None, start: str, end: str) -> None:
+    """1h / 4h / 1D bars from the 1m bars of [start, end) (whole bars: the range is widened to the bar edges)."""
+    c = _client()
+    for table, sec in schema.AGG.items():
+        cond = "symbol = {s:String} AND " if symbol else ""
+        c.execute(
+            f"INSERT INTO {_t(table)} SELECT symbol, toDateTime(intDiv(toUInt32(timestamp), {sec}) * {sec}) AS t, "
+            f"argMin(open, timestamp), max(high), min(low), argMax(close, timestamp), sum(volume) "
+            f"FROM {_t('backtest_1m_klines')} FINAL WHERE {cond}timestamp >= toDateTime(intDiv(toUInt32(toDateTime({{a:String}})), {sec}) * {sec}) "
+            f"AND timestamp < {{b:String}} GROUP BY symbol, t",
+            {"s": symbol or "", "a": start, "b": end})
+
+
+def _insert(rows: dict) -> int:
+    n = 0
+    foreign = _st["foreign"]
+    for table, rs in rows.items():
+        if rs and not foreign.get(table):
+            for i in range(0, len(rs), 50000):
+                _client().insert(_t(table), rs[i:i + 50000])
+            n += len(rs)
+    return n
+
+
+# ------------------------------------------------------------------ backfill (Vision)
+def _loaded() -> dict:
+    return {r["path"]: r["etag"] for r in _client().query(f"SELECT path, etag FROM {_t('collector_files')} FINAL")}
+
+
+def _load_file(dataset: str, symbol: str, f: dict) -> None:
+    data = vision.download(f["key"])
+    rows = vision.parse(dataset, symbol, data)
+    n = _insert(rows)
+    day0 = f["start"]
+    end = (datetime.strptime(day0, "%Y-%m-%d") + (timedelta(days=1) if f["period"] == "daily" else timedelta(days=32))).strftime("%Y-%m-%d")
+    if f["period"] == "monthly":
+        end = end[:8] + "01"
+    if dataset == "klines":
+        _aggregate(symbol, day0 + " 00:00:00", end + " 00:00:00")
+    if dataset == "funding" and not _st["foreign"].get("funding_rates"):
+        # the mark price at the settlement: the minute's open (Vision's funding files carry none)
+        _client().execute(
+            f"INSERT INTO {_t('funding_rates')} SELECT f.symbol, f.funding_time, f.funding_rate, k.open FROM "
+            f"{_t('funding_rates')} AS f FINAL INNER JOIN {_t('backtest_1m_klines')} AS k FINAL "
+            f"ON k.symbol = f.symbol AND k.timestamp = f.funding_time WHERE f.symbol = {{s:String}} AND f.mark_price = 0",
+            {"s": symbol})
+    _client().insert(_t("collector_files"), [{"path": f["key"], "etag": f["etag"], "rows": n,
+                                             "loaded_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}])
+    with _lock:
+        _st["bytes"] += len(data)
+        _st["rows"] += n
+    _ov_cache["v"] = None   # the tables changed
+
+
+_planned: dict = {}   # (symbol, dataset) -> the start its whole history was planned from
+
+
+def _backfill(s: dict, syms: list[str]) -> None:
+    """Loads the Vision files not loaded yet: a symbol's whole history once (from the start setting), afterwards only
+    the last days (the daily files that appear a day later, re-published files: the reconcile)."""
+    now = datetime.now(timezone.utc)
+    today = now.strftime("%Y-%m-%d")
+    recent = (now - timedelta(days=4)).strftime("%Y-%m-%d")
+    done = _loaded()
+    plan = []
+    for sym in syms:
+        for ds in s["datasets"]:
+            full = _planned.get((sym, ds)) != s["start"]
+            start = s["start"] if full else max(s["start"], recent)
+            if ds not in vision.PATHS or any(_st["foreign"].get(t) for t in schema.DATASETS[ds]):
+                continue
+            try:
+                for f in vision.files(ds, sym, start, today):
+                    if done.get(f["key"]) != f["etag"]:
+                        plan.append((ds, sym, f))
+                _planned[(sym, ds)] = s["start"]
+            except vision.VisionError as e:
+                _err(f"listing {ds} {sym}: {e}")
+            if _stop.is_set():
+                return
+    with _lock:
+        _st.update(files_total=_st["files_done"] + len(plan), queue=len(plan), state="backfilling" if plan else _st["state"])
+    q = collections.deque(plan)
+    qlock = threading.Lock()
+
+    def worker():
+        while not _stop.is_set():
+            with qlock:
+                if not q:
+                    return
+                ds, sym, f = q.popleft()
+            name = f["key"].rsplit("/", 1)[-1]
+            with _lock:
+                _st["current"].append(name)
+            try:
+                _load_file(ds, sym, f)
+                with _lock:
+                    _st["files_done"] += 1
+            except Exception as e:   # noqa: BLE001
+                with _lock:
+                    _st["files_failed"] += 1
+                _err(f"{name}: {e}")
+            finally:
+                with _lock:
+                    _st["current"].remove(name)
+                    _st["queue"] = len(q)
+
+    ts = [threading.Thread(target=worker, daemon=True) for _ in range(s["parallel"])]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+
+
+# ------------------------------------------------------------------ catch-up (REST): the hours Vision does not have yet
+def _last_minute(sym: str) -> int:
+    r = _client().query(f"SELECT toUnixTimestamp(max(timestamp)) AS t FROM {_t('backtest_1m_klines')} WHERE symbol = {{s:String}}",
+                        {"s": sym})
+    return int(r[0]["t"]) if r and r[0]["t"] else 0
+
+
+def _kline_rows(sym: str, rows: list) -> dict:
+    k, f = [], []
+    for r in rows:
+        t = datetime.fromtimestamp(int(r[0]) // 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        k.append({"symbol": sym, "timestamp": t, "open": float(r[1]), "high": float(r[2]), "low": float(r[3]),
+                  "close": float(r[4]), "volume": float(r[5])})
+        f.append({"symbol": sym, "timestamp": t, "quote_volume": float(r[7]), "trades": int(r[8]),
+                  "taker_buy_volume": float(r[9]), "taker_buy_quote_volume": float(r[10])})
+    return {"backtest_1m_klines": k, "klines_1m_flow": f}
+
+
+def catch_up(s: dict, syms: list[str]) -> None:
+    """REST for the minutes after the newest bar (at most 36 hours: longer gaps wait for Vision's daily files), and
+    the funding settlements after the newest one."""
+    now = int(time.time()) // 60 * 60
+    for i, sym in enumerate(syms):
+        if _stop.is_set():
+            return
+        _st["catchup"] = f"{sym} ({i + 1}/{len(syms)})"
+        try:
+            if "klines" in s["datasets"] and not _st["foreign"].get("backtest_1m_klines"):
+                last = _last_minute(sym)
+                start = max(last + 60, now - 36 * 3600) if last else now - 36 * 3600
+                first = start
+                while start < now - 60 and not _stop.is_set():
+                    rows = _rest(f"/klines?symbol={sym}&interval=1m&startTime={start * 1000}&endTime={(now - 1) * 1000}&limit=1000")
+                    rows = [r for r in rows if int(r[6]) < time.time() * 1000]   # closed bars only
+                    if not rows:
+                        break
+                    _insert(_kline_rows(sym, rows))
+                    start = int(rows[-1][0]) // 1000 + 60
+                if start > first:
+                    _aggregate(sym, datetime.fromtimestamp(first, timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                               datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+            if "funding" in s["datasets"] and not _st["foreign"].get("funding_rates"):
+                r = _client().query(f"SELECT toUnixTimestamp(max(funding_time)) AS t FROM {_t('funding_rates')} WHERE symbol = {{s:String}}", {"s": sym})
+                since = int(datetime.strptime(s["start"], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+                last = int(r[0]["t"]) if r and r[0]["t"] else since - 1
+                rows = _rest(f"/fundingRate?symbol={sym}&startTime={(last + 1) * 1000}&limit=1000")
+                _insert({"funding_rates": [{
+                    "symbol": sym, "funding_time": datetime.fromtimestamp(int(x["fundingTime"]) // 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:00"),
+                    "funding_rate": float(x["fundingRate"]), "mark_price": float(x.get("markPrice") or 0)} for x in rows]})
+        except live.LiveError as e:
+            _err(f"catch-up {sym}: {e}")
+    _st["catchup"] = ""
+    _ov_cache["v"] = None
+
+
+# ------------------------------------------------------------------ live (websockets)
+_liq: dict = {}   # (symbol, minute) -> [long_usd, long_count, short_usd, short_count]
+_liq_lock = threading.Lock()
+
+
+def _flush_liqs(force: bool = False) -> None:
+    cur = int(time.time()) // 60 * 60
+    with _liq_lock:
+        done = {k: v for k, v in _liq.items() if force or k[1] < cur}
+        for k in done:
+            _liq.pop(k)
+    if done:
+        _insert({"liquidations_1m": [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                                      "long_usd": v[0], "long_count": v[1], "short_usd": v[2], "short_count": v[3]}
+                                     for k, v in done.items()]})
+
+
+_gen = {"n": 0, "key": ""}   # the streams' generation: a new universe starts new streams, the old ones end
+
+
+def _stream(streams: list[str], syms: set, idx: int, gap, gen: int) -> None:
+    delay = 1
+    alive = lambda: not _stop.is_set() and _gen["n"] == gen   # noqa: E731
+    while alive():
+        try:
+            ws = WebSocket(f"{STREAM}?streams={'/'.join(streams)}", timeout=90)
+        except Exception as e:   # noqa: BLE001
+            _err(f"stream {idx}: {e}")
+            if _stop.wait(min(60, delay)):
+                return
+            delay *= 2
+            continue
+        delay = 1
+        _st["live"]["connections"] += 1
+        try:
+            while alive():
+                m = json.loads(ws.recv())
+                L = _st["live"]
+                L["messages"] += 1
+                L["last_message"] = int(time.time())
+                d = m.get("data") or {}
+                if d.get("e") == "kline" and d["k"].get("x"):
+                    k = d["k"]
+                    _insert(_kline_rows(k["s"], [[k["t"], k["o"], k["h"], k["l"], k["c"], k["v"], k["T"], k["q"], k["n"], k["V"], k["Q"]]]))
+                    L["bars"] += 1
+                elif d.get("e") == "forceOrder":
+                    o = d["o"]
+                    if o["s"] in syms:
+                        usd = float(o.get("ap") or o["p"]) * float(o.get("z") or o["q"])
+                        key = (o["s"], int(o["T"]) // 60000 * 60)
+                        with _liq_lock:
+                            v = _liq.setdefault(key, [0.0, 0, 0.0, 0])
+                            if o["S"] == "SELL":   # a long position closed by the liquidation engine
+                                v[0] += usd
+                                v[1] += 1
+                            else:
+                                v[2] += usd
+                                v[3] += 1
+                        L["liqs"] += 1
+        except (WSClosed, OSError, ValueError) as e:
+            _err(f"stream {idx} closed: {e}")
+        finally:
+            _st["live"]["connections"] -= 1
+            ws.close()
+        _st["live"]["reconnects"] += 1
+        gap.set()   # the minutes the stream missed: catch up from REST
+        if _stop.wait(1 + idx % 5) or not alive():
+            return
+
+
+def _start_live(s: dict, syms: list[str], gap) -> None:
+    key = json.dumps([sorted(syms), sorted(s["datasets"])])
+    if _gen["key"] == key and any(n.startswith("collector-ws") and t.is_alive() for n, t in _threads.items()):
+        return
+    _gen["n"] += 1
+    _gen["key"] = key
+    for n in [n for n in _threads if n.startswith("collector-ws")]:
+        _threads.pop(n)   # they end at their next message (the generation changed)
+    streams = []
+    if "klines" in s["datasets"]:
+        streams += [f"{x.lower()}@kline_1m" for x in syms]
+    if "liquidations" in s["datasets"] and not _st["foreign"].get("liquidations_1m"):
+        streams.append("!forceOrder@arr")
+    _st["live"]["streams"] = len(streams)
+    for i in range(0, len(streams), MAX_STREAMS):
+        t = threading.Thread(target=_stream, args=(streams[i:i + MAX_STREAMS], set(syms), i // MAX_STREAMS, gap, _gen["n"]),
+                             daemon=True, name=f"collector-ws-{_gen['n']}-{i // MAX_STREAMS}")
+        t.start()
+        _threads[t.name] = t
+        time.sleep(1)   # connections opened slowly (the per-IP connection limit)
+
+
+# ------------------------------------------------------------------ the data source in the app
+def _register(s: dict) -> None:
+    from .. import datasources
+    if not s["register_source"] or _st["foreign"].get("backtest_1m_klines"):
+        return
+    mine = next((x for x in datasources.sources(enabled_only=False) if x.cfg.get("name") == SOURCE_NAME), None)
+    other = next((x for x in datasources.sources(enabled_only=False) if x.cfg.get("prefix") == "BINANCE" and x is not mine), None)
+    if other:
+        _st["source"] = "not registered: a BINANCE data source exists (point it at the collector's database to use it)"
+        return
+    cfg = {"name": SOURCE_NAME, "prefix": "BINANCE", "url": config.CH_URL, "user": config.CH_USER,
+           "password": config.CH_PASSWORD, "database": s["database"],
+           "tables": {"1m": "backtest_1m_klines", "1h": "backtest_1h_klines", "4h": "backtest_4h_klines", "1D": "backtest_1d_klines"},
+           "columns": dict(datasources.DEFAULT_COLUMNS), "live": PROVIDER, "enabled": True, "recent": "", "flow": {}}
+    if mine:
+        cfg["id"] = mine.cfg.get("id")
+    try:
+        datasources.save(cfg)
+        _st["source"] = "registered as BINANCE"
+    except ValueError as e:
+        _st["source"] = f"not registered: {e}"
+
+
+# ------------------------------------------------------------------ the run
+def _run() -> None:
+    gap = threading.Event()
+    while not _stop.is_set():
+        s = settings()
+        try:
+            from .. import licence
+            if not s["enabled"]:
+                _st.update(state="off", error="")
+            elif not licence.ok():
+                _st.update(state="waiting", error="the engine has no valid licence")
+            elif not terms_accepted():
+                _st.update(state="waiting", error="the collector's terms are not accepted yet")
+            else:
+                _st.update(error="", started_at=_st["started_at"] or int(time.time()))
+                _st["foreign"] = {t: why for t, why in schema.ensure(_client(), s["database"]).items() if why}
+                for why in _st["foreign"].values():
+                    _err(why)
+                syms = universe(s)
+                _st["symbols"] = syms
+                _register(s)
+                if s["live"]:
+                    _start_live(s, syms, gap)
+                elif _gen["key"]:
+                    _gen.update(n=_gen["n"] + 1, key="")   # live turned off: the streams end
+                if time.time() - _st["reconciled_at"] > 3600 or any((x, d) not in _planned for x in syms for d in s["datasets"] if d in vision.PATHS) \
+                        or any(v != s["start"] for v in _planned.values()):
+                    _backfill(s, syms)
+                    _st["reconciled_at"] = int(time.time())
+                if _stop.is_set():
+                    return
+                _st["state"] = "catching up"
+                catch_up(s, syms)
+                _st["state"] = "live" if s["live"] else "idle"
+                # every few minutes (or on a stream's reconnect): new Vision files (reconcile), the current bars'
+                # aggregates, the minutes a stream missed
+                for _ in range(60):
+                    _flush_liqs()
+                    if _stop.wait(5) or _wake.is_set():
+                        break
+                    if gap.is_set():
+                        gap.clear()
+                        catch_up(s, syms)
+                    if _ % 12 == 0:
+                        now = datetime.now(timezone.utc)
+                        _aggregate(None, (now - timedelta(hours=26)).strftime("%Y-%m-%d %H:00:00"), now.strftime("%Y-%m-%d %H:%M:%S"))
+                _wake.clear()
+                continue
+        except Exception as e:   # noqa: BLE001
+            _st.update(state="error", error=str(e)[:300])
+            _err(f"run: {e}")
+            traceback.print_exc()
+        _wake.wait(30)
+        _wake.clear()
+
+
+def start_loop() -> None:
+    if _threads.get("collector") and _threads["collector"].is_alive():
+        return
+    _stop.clear()
+    t = threading.Thread(target=_run, daemon=True, name="collector")
+    t.start()
+    _threads["collector"] = t
+
+
+def stop() -> None:
+    """Stops the run and the streams (pause); start_loop() resumes."""
+    _stop.set()
+    _wake.set()
+    for t in list(_threads.values()):
+        t.join(timeout=10)
+    _threads.clear()
+    _flush_liqs(force=True)
+    _wake.clear()
+    _st["state"] = "paused"
+
+
+# ------------------------------------------------------------------ the dashboard's data
+_ov_cache = {"at": 0.0, "v": None}
+
+
+def overview() -> list[dict]:
+    """Per table: symbols, first / last time, rows, disk, the live lag (cached 20 s)."""
+    if _ov_cache["v"] is not None and time.time() - _ov_cache["at"] < 20:
+        return _ov_cache["v"]
+    out = []
+    db = _db()
+    try:
+        parts = {r["table"]: r for r in _client().query(
+            "SELECT table, sum(rows) AS rows, sum(bytes_on_disk) AS bytes FROM system.parts WHERE active AND database = {d:String} GROUP BY table",
+            {"d": db})}
+        for t in schema.TABLES:
+            if t == "collector_files" or t not in parts:
+                continue
+            tc = "funding_time" if t == "funding_rates" else "timestamp"
+            r = _client().query(f"SELECT uniqExact(symbol) AS symbols, toUnixTimestamp(min({tc})) AS first, toUnixTimestamp(max({tc})) AS last FROM {_t(t)}")[0]
+            out.append({"table": t, "rows": int(parts[t]["rows"]), "bytes": int(parts[t]["bytes"]), "symbols": int(r["symbols"]),
+                        "first": int(r["first"] or 0), "last": int(r["last"] or 0),
+                        "lag": int(time.time()) - int(r["last"]) if r["last"] else None, "ours": not _st["foreign"].get(t)})
+    except ch.CHError as e:
+        out = [{"error": str(e)[:200]}]
+    _ov_cache.update(at=time.time(), v=out)
+    return out
+
+
+def coverage(symbol: str, days: int = 90) -> dict:
+    """1m bars per day of a symbol (1440 = complete) and the gap days."""
+    rows = _client().query(
+        f"SELECT toString(toDate(timestamp)) AS day, count() AS n FROM {_t('backtest_1m_klines')} FINAL "
+        f"WHERE symbol = {{s:String}} AND timestamp >= now() - INTERVAL {int(days)} DAY GROUP BY day ORDER BY day",
+        {"s": symbol})
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    have = {r["day"]: int(r["n"]) for r in rows}
+    if not have:
+        return {"symbol": symbol, "days": [], "gaps": []}
+    first = min(have)
+    d = datetime.strptime(first, "%Y-%m-%d")
+    out, gaps = [], []
+    while d.strftime("%Y-%m-%d") < today:
+        k = d.strftime("%Y-%m-%d")
+        n = have.get(k, 0)
+        out.append({"day": k, "bars": n})
+        if n < 1440:
+            gaps.append(k)
+        d += timedelta(days=1)
+    out.append({"day": today, "bars": have.get(today, 0)})
+    return {"symbol": symbol, "days": out, "gaps": gaps}
+
+
+def refetch(symbol: str, start: str, end: str) -> int:
+    """Forget the Vision files of a symbol between two days so they load again (and REST fills today)."""
+    keys = [r["path"] for r in _client().query(f"SELECT path FROM {_t('collector_files')} FINAL WHERE path LIKE {{p:String}}",
+                                                {"p": f"%/{symbol}/%"})]
+    drop = []
+    for k in keys:
+        name = k.rsplit("/", 1)[-1]
+        d = name.rsplit("-", 3)
+        day = "-".join(d[-3:])[:10] if len(d) >= 3 and len(d[-1]) == 6 else "-".join(d[-2:])[:7] + "-01"
+        if start[:7] <= day[:7] and day <= end:
+            drop.append(k)
+    for k in [k for k in _planned if k[0] == symbol]:
+        _planned.pop(k)   # its history is listed again
+    if drop:
+        _client().insert(_t("collector_files"), [{"path": k, "etag": "", "rows": 0,
+                                                 "loaded_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")} for k in drop])
+    _wake.set()
+    return len(drop)
+
+
+def drop_data() -> list[str]:
+    """Drops the collector's own tables of its database (another ingestion's tables are never touched)."""
+    db = _db()
+    gone = []
+    for r in _client().query("SELECT name, comment FROM system.tables WHERE database = {d:String}", {"d": db}):
+        if r["comment"] == schema.MARK:
+            _client().execute(f"DROP TABLE IF EXISTS {schema.q(db)}.{schema.q(r['name'])}")
+            gone.append(r["name"])
+    _ov_cache["v"] = None
+    return gone
+
+
+def status() -> dict:
+    s = settings()
+    with _lock:
+        st = json.loads(json.dumps(_st))
+    from . import terms as _terms
+    u = live.usage().get(PROVIDER) or {}
+    return {**st, "settings": s, "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
+            "errors": list(_errors)[:20], "overview": overview() if st["state"] not in ("off",) else [],
+            "budget": {"used": u.get("used", 0) if time.time() - u.get("at", 0) < 60 else 0,
+                       "limit": live.PROVIDERS[PROVIDER]["weight_limit"], "ceiling": _ceiling(),
+                       "backoff_until": int(u.get("until", 0))}}

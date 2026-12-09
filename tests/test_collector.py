@@ -1,0 +1,56 @@
+"""The collector's Vision parsers (backend/collector/vision.py): files with and without a header row, millisecond and
+microsecond times, the metrics' text times, funding settlement times rounded to the minute. Run from the repo root:
+python3 -m unittest tests/test_collector.py"""
+import io
+import os
+import unittest
+import zipfile
+
+os.environ.setdefault("SECRET_KEY", "unit-test-secret")
+
+from engine.collector import vision  # noqa: E402
+
+K_HEAD = "open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_volume,taker_buy_quote_volume,ignore\n"
+K_ROW_MS = "1796515200000,43061.50,43105.50,42984.90,43082.60,215.655,1796515259999,9281044.0678,9838,94.064,4049320.7902,0\n"
+K_ROW_US = "1796515260000000,43082.70,43150.00,43082.70,43127.40,263.686,1796515319999999,11369223.104,10747,156.279,6739050.4336,0\n"
+
+
+def z(text: str) -> bytes:
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as f:
+        f.writestr("x.csv", text)
+    return b.getvalue()
+
+
+class Parsers(unittest.TestCase):
+    def test_klines_header_ms_and_us(self):
+        r = vision.parse("klines", "BTCUSDT", z(K_HEAD + K_ROW_MS + K_ROW_US))
+        k, f = r["backtest_1m_klines"], r["klines_1m_flow"]
+        self.assertEqual([x["timestamp"] for x in k], ["2026-12-06 00:00:00", "2026-12-06 00:01:00"])
+        self.assertEqual((k[0]["open"], k[0]["close"], k[0]["volume"]), (43061.5, 43082.6, 215.655))
+        self.assertEqual((f[1]["trades"], f[1]["taker_buy_volume"]), (10747, 156.279))
+
+    def test_klines_without_header(self):
+        r = vision.parse("klines", "BTCUSDT", z(K_ROW_MS))
+        self.assertEqual(len(r["backtest_1m_klines"]), 1)
+
+    def test_metrics(self):
+        text = ("create_time,symbol,sum_open_interest,sum_open_interest_value,count_toptrader_long_short_ratio,"
+                "sum_toptrader_long_short_ratio,count_long_short_ratio,sum_taker_long_short_vol_ratio\n"
+                "2026-12-06 00:55:00,BTCUSDT,114850.361,4959557857.83,3.619,2.123,3.045,0.710\n"
+                "2026-12-06 01:00:00,BTCUSDT,114860,4960000000,3.6,2.1,3.0,\n")
+        m = vision.parse("metrics", "BTCUSDT", z(text))["futures_metrics_5m"]
+        self.assertEqual(m[0], {"symbol": "BTCUSDT", "timestamp": "2026-12-06 00:55:00", "oi": 114850.361, "oi_usd": 4959557857.83,
+                                "top_account_lsr": 3.619, "top_position_lsr": 2.123, "global_lsr": 3.045, "taker_buy_sell_ratio": 0.71})
+        self.assertEqual(m[1]["taker_buy_sell_ratio"], 0.0)   # an empty field: 0 (missing)
+
+    def test_funding_minute(self):
+        f = vision.parse("funding", "BTCUSDT", z("calc_time,funding_interval_hours,last_funding_rate\n1793520000003,8,0.0001\n"))
+        self.assertEqual(f["funding_rates"][0]["funding_time"], "2026-11-01 08:00:00")
+
+    def test_months(self):
+        self.assertEqual(vision._months("2025-11-20", "2026-02-03"), ["2025-11", "2025-12", "2026-01", "2026-02"])
+
+
+if __name__ == "__main__":
+    unittest.main()

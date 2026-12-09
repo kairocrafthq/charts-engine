@@ -1,0 +1,212 @@
+"""The User Engine's calls into the cloud.
+
+The alert, paper and trading loops run where the market data is: on the User Engine. They read the users'
+definitions (alerts, drawings, scripts, screens, strategies, papers, trading accounts) from the cloud and write their
+results (alert events and log, paper trades, fills, positions) back. Instead of SQL, the engine calls a fixed set of
+data functions by name (`POST {CLOUD_URL}/api/engine/rpc` with the engine key; arguments and results are JSON):
+
+- `@user_fn`: the function's first argument is a user id; the cloud runs it only for a user of the engine.
+- `@account_fn`: the cloud passes the engine's users itself (e.g. "the active alerts").
+
+Here the decorated functions have no body: the decorator calls the cloud's function of the same module and name.
+`tests/test_contract.py` lists the names, the cloud's tests check it serves each of them.
+"""
+import functools
+import hashlib
+import json
+import sys
+import time
+import urllib.error
+import urllib.request
+
+from . import config
+
+REGISTRY: dict[str, str] = {}       # "module.name" -> "user" | "account": the cloud functions this engine calls
+ERRORS: dict[str, type] = {}        # application errors passed from the cloud to the engine (e.g. TradeError)
+
+
+class RPCError(Exception):
+    pass
+
+
+def passthrough(cls: type) -> type:
+    """Class decorator: an exception the engine re-raises when the cloud's function raised it."""
+    ERRORS[cls.__name__] = cls
+    return cls
+
+
+def hash_key(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def engine_key() -> str:
+    """This engine's key: ENGINE_KEY, else the one paired from the setup page (ENGINE_DATA_DIR/engine.json)."""
+    if config.ENGINE_KEY:
+        return config.ENGINE_KEY
+    from . import localstore
+    # the table also holds the licence token (id "licence"): the key's row by its id
+    row = next((r for r in localstore.rows("engine") if r.get("id") == "key"), None)
+    return (row or {}).get("key") or ""
+
+
+_refused: dict[str, float] = {}   # key -> until when the loops pause (the cloud refused it: revoked)
+REFUSED_PAUSE = 300
+
+
+def ready() -> bool:
+    """The loops have someone to work for: a key the cloud took (a refused key is tried again every few minutes) and
+    a valid licence (no grace)."""
+    key = engine_key()
+    if not (config.CLOUD_URL and key) or _refused.get(key, 0) >= time.time():
+        return False
+    from . import licence
+    return licence.ok()
+
+
+def _call_cloud(name: str, args: list, kwargs: dict, key: str | None = None):
+    key = key or engine_key()
+    if not config.CLOUD_URL or not key:
+        raise RPCError("CLOUD_URL and an engine key must be set on a User Engine")
+    body = json.dumps({"fn": name, "args": args, "kwargs": kwargs}, separators=(",", ":"), default=str).encode()
+    req = urllib.request.Request(config.CLOUD_URL + "/api/engine/rpc", data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "X-Engine-Key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            out = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("error")
+        except Exception:
+            msg = e.reason
+        if e.code == 403 and name != "licence.renew":
+            from . import licence
+            licence.note_refused(str(msg))
+        if e.code == 403 and _refused.get(key, 0) < time.time():
+            _refused[key] = time.time() + REFUSED_PAUSE
+            print(f"User Engine: the cloud refused this engine's key ({msg}); pair it again (user menu → User "
+                  f"Engine…). Alerts and paper trading pause.", file=sys.stderr)
+        raise RPCError(f"cloud {name}: {e.code} {msg}") from None
+    except (urllib.error.URLError, OSError) as e:
+        _refused[key] = max(_refused.get(key, 0), time.time() + 30)   # the cloud is down: try again in a while
+        raise RPCError(f"cloud not reachable ({name}): {getattr(e, 'reason', e)}") from None
+    if out.get("lic") and name != "licence.renew":
+        from . import licence
+        licence.note_state(out["lic"])
+    if out.get("raise") in ERRORS:
+        raise ERRORS[out["raise"]](out.get("error") or "")
+    return out.get("result")
+
+
+def _wrap(kind: str):
+    def deco(fn):
+        name = f"{fn.__module__.rsplit('.', 1)[-1]}.{fn.__name__}"
+        REGISTRY[name] = kind
+
+        @functools.wraps(fn)
+        def call(*args, **kwargs):
+            if kind == "account":
+                kwargs.pop("uids", None)   # the cloud decides whose data the engine gets
+            return _call_cloud(name, list(args), kwargs)
+        return call
+    return deco
+
+
+user_fn = _wrap("user")
+account_fn = _wrap("account")
+
+
+@account_fn
+def whoami(uids: list[str] | None = None) -> list[str]:
+    """The users the engine's key serves."""
+
+
+def pair(user_id: str, key: str) -> list[str]:
+    """Keep `key` (made on the cloud by `user_id`) as this engine's key. A key already set (by the env or an earlier
+    pairing) is replaced only by one of its own users."""
+    if config.ENGINE_KEY:
+        raise ValueError("This engine's key is set by ENGINE_KEY in its environment")
+    cur = engine_key()
+    if cur:
+        try:
+            owners = _call_cloud("cloudrpc.whoami", [], {}, cur)
+        except RPCError:
+            owners = []   # revoked: anyone of the engine's users may pair it again
+        if owners and user_id not in owners:
+            raise PermissionError("This engine is paired with another account")
+    users = _call_cloud("cloudrpc.whoami", [], {}, key)
+    if user_id not in users:
+        raise PermissionError("The key belongs to another account")
+    return _keep(key, users)
+
+
+def pair_code(code: str, name: str = "") -> list[str]:
+    """The setup page: redeem a one-time pairing code made in the app; the cloud answers with a new engine key for
+    the code's account. Only an unpaired engine (or one whose key the cloud no longer knows) takes a code:
+    re-pairing a working engine needs its key revoked in the app first."""
+    if config.ENGINE_KEY:
+        raise ValueError("This engine's key is set by ENGINE_KEY in its environment")
+    if not config.CLOUD_URL:
+        raise ValueError("CLOUD_URL is not set on this engine")
+    cur = engine_key()
+    if cur:
+        try:
+            owners = _call_cloud("cloudrpc.whoami", [], {}, cur)
+        except RPCError as e:
+            if "not reachable" in str(e):
+                raise
+            owners = []   # revoked
+        if owners:
+            raise PermissionError("This engine is already paired; revoke its key in the app to pair it again")
+    body = json.dumps({"code": code, "name": name}).encode()
+    req = urllib.request.Request(config.CLOUD_URL + "/api/engine/redeem", data=body, method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            key = json.loads(r.read())["key"]
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("error") or str(e)
+        except Exception:   # noqa: BLE001
+            msg = str(e)
+        raise ValueError(msg) from None
+    except (urllib.error.URLError, OSError) as e:
+        raise RPCError(f"The cloud is not reachable: {e}") from None
+    return _keep(key, _call_cloud("cloudrpc.whoami", [], {}, key))
+
+
+def _keep(key: str, users: list[str]) -> list[str]:
+    from . import localstore
+    localstore.upsert("engine", [{"id": "key", "key": key, "updated_at": time.time()}])
+    _refused.pop(key, None)
+    _status.update(at=time.time(), key=key, value={"paired": True, "users": users, "env": False})
+    from . import licence
+    licence.renew_now("paired")
+    return users
+
+
+_status: dict = {"at": 0.0, "key": "", "value": None}
+STATUS_TTL = 60
+
+
+def status(fresh: bool = False) -> dict:
+    """Whether the loops run and for whom (the cloud says; cached for a minute)."""
+    key = engine_key()
+    if not key:
+        return {"paired": False, "users": [], "env": False}
+    if not fresh and _status["key"] == key and _status["value"] and time.time() - _status["at"] < STATUS_TTL:
+        return _status["value"]
+    try:
+        v = {"paired": True, "users": _call_cloud("cloudrpc.whoami", [], {}, key), "env": bool(config.ENGINE_KEY)}
+    except RPCError as e:
+        v = {"paired": True, "users": [], "env": bool(config.ENGINE_KEY), "error": str(e)}
+        if "not reachable" in str(e) and _status["key"] == key and _status["value"] and _status["value"]["users"]:
+            v = _status["value"]   # the cloud is down for a moment: keep who the engine belongs to
+    _status.update(at=time.time(), key=key, value=v)
+    return v
+
+
+def owners() -> list[str] | None:
+    """The users this engine serves (its account), None while it is not paired (any signed-in user of the cloud may
+    use it then, to pair it)."""
+    st = status()
+    return st["users"] or None

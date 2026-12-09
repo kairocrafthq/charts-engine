@@ -1,0 +1,128 @@
+# The Premium plan's User Engine.
+#
+#   curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh      # or: copy this folder, then
+#   cp .env.example .env && docker compose --profile clickhouse up -d
+#
+# Then open http://localhost:8090/setup and pair it with a code from the app (user menu → User Engine… → Pairing code).
+# Update: docker compose pull && docker compose up -d.
+#
+# Profiles (COMPOSE_PROFILES in .env):
+#   clickhouse   the bundled ClickHouse for the market history (leave it out to use your own: CH_URL in .env)
+#   caddy        a VPS with its own name: HTTPS with Let's Encrypt (ENGINE_DOMAIN; ports 80 / 443)
+#   tailscale    reach it from your devices through Tailscale (TS_AUTHKEY; Funnel for a public https name)
+#   cloudflared  reach it through a Cloudflare Tunnel (CF_TUNNEL_TOKEN; the public name is set in Cloudflare)
+name: kairocraft-engine
+
+services:
+  engine:
+    image: ${IMAGE_PREFIX:-ghcr.io/kairocrafthq/charts}-engine:${VERSION:-latest}
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      CLOUD_URL: ${CLOUD_URL:-https://api.charts.kairocraft.io}
+      ENGINE_KEY: ${ENGINE_KEY:-}
+      SETUP_TOKEN: ${SETUP_TOKEN:-}   # the setup page pairs only with it (the installer prints the link)
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://charts.kairocraft.io}
+      BACKTESTER_URL: http://backtester:8090
+      ENGINE_DATA_DIR: /data
+      CH_URL: ${CH_URL:-http://clickhouse:8123}
+      CH_USER: ${CH_USER:-engine}
+      CH_PASSWORD: ${CH_PASSWORD:?set CH_PASSWORD in .env (the installer makes one)}
+      CH_MARKET_DB: ${CH_MARKET_DB:-default}
+      JSRUN_SOCKET: /run/jsrun/jsrun.sock
+    ports:
+      - "${ENGINE_BIND:-127.0.0.1}:${ENGINE_PORT:-8090}:8080"
+    volumes:
+      - enginedata:/data
+      - jsrun:/run/jsrun
+    restart: unless-stopped
+
+  # user scripts (ChartScript) run here: no network, read-only, unprivileged
+  jsworker:
+    image: ${IMAGE_PREFIX:-ghcr.io/kairocrafthq/charts}-jsworker:${VERSION:-latest}
+    network_mode: none
+    read_only: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    pids_limit: 64
+    volumes:
+      - jsrun:/run/jsrun
+    restart: unless-stopped
+
+  # the screener, backtests and paper strategies (reached only by the engine)
+  backtester:
+    image: ${IMAGE_PREFIX:-ghcr.io/kairocrafthq/charts}-backtester:${VERSION:-latest}
+    read_only: true
+    tmpfs:
+      - /cache:uid=10001,gid=10001
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      CLOUD_URL: ${CLOUD_URL:-https://api.charts.kairocraft.io}   # its licence check reads the cloud's public keys
+    mem_limit: ${BACKTESTER_MEMORY:-1500m}
+    pids_limit: 64
+    restart: unless-stopped
+
+  clickhouse:
+    profiles: ["clickhouse"]
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_USER: ${CH_USER:-engine}
+      CLICKHOUSE_PASSWORD: ${CH_PASSWORD:?set CH_PASSWORD in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "0"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    volumes:
+      - chdata:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8123/ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  caddy:
+    profiles: ["caddy"]
+    image: caddy:2
+    environment:
+      ENGINE_DOMAIN: ${ENGINE_DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    restart: unless-stopped
+
+  tailscale:
+    profiles: ["tailscale"]
+    image: tailscale/tailscale:stable
+    hostname: ${TS_HOSTNAME:-kairocraft-engine}
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_USERSPACE: "true"
+    volumes:
+      - tsstate:/var/lib/tailscale
+      - ./tailscale-serve.json:/config/serve.json:ro
+    restart: unless-stopped
+
+  cloudflared:
+    profiles: ["cloudflared"]
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:-}
+    restart: unless-stopped
+
+volumes:
+  enginedata:
+  jsrun:
+  chdata:
+  caddydata:
+  tsstate:

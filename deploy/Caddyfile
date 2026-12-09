@@ -1,0 +1,18 @@
+# A User Engine on a VPS with its own name: Let's Encrypt by HTTP-01 for
+# ENGINE_DOMAIN (ports 80 and 443 open), in front of the engine.
+{
+	email {$ACME_EMAIL}
+}
+
+{$ENGINE_DOMAIN} {
+	tls {
+		protocols tls1.2 tls1.3
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	encode zstd gzip
+	reverse_proxy engine:8080
+}

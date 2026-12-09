@@ -1,0 +1,7 @@
+{
+  "name": "charts-engine",
+  "version": "0.9.0",
+  "private": true,
+  "type": "module",
+  "description": "Kairocraft Charts User Engine: market data, screener, backtests and alerts for the Premium plan"
+}

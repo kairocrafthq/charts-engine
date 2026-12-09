@@ -1,0 +1,145 @@
+"""Binance Vision (data.binance.vision): the bucket listing, downloads checked against their .CHECKSUM, and the CSV
+parsers per dataset (files with and without a header row; millisecond or microsecond times). A CDN, not the exchange
+API: no request weight."""
+import csv
+import hashlib
+import io
+import re
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import datetime, timezone
+
+LIST_URL = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
+FILE_URL = "https://data.binance.vision/"
+NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+UA = {"User-Agent": "kairocraft-collector"}
+
+# dataset -> (path in the bucket, with {period} monthly / daily and {symbol}; the file name's middle part)
+PATHS = {
+    "klines": ("data/futures/um/{period}/klines/{symbol}/1m/", "1m"),
+    "funding": ("data/futures/um/{period}/fundingRate/{symbol}/", "fundingRate"),
+    "metrics": ("data/futures/um/{period}/metrics/{symbol}/", "metrics"),
+}
+PERIODS = {"klines": ("monthly", "daily"), "funding": ("monthly",), "metrics": ("daily",)}
+
+
+class VisionError(Exception):
+    pass
+
+
+def _get(url: str, timeout: float = 60) -> bytes:
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+            return r.read()
+    except Exception as e:   # noqa: BLE001
+        raise VisionError(f"{url.rsplit('/', 1)[-1] or url}: {e}") from None
+
+
+def listing(prefix: str) -> list[dict]:
+    """[{key, size, etag}] under a prefix (every page)."""
+    out, marker = [], ""
+    while True:
+        url = f"{LIST_URL}?{urllib.parse.urlencode({'prefix': prefix, 'marker': marker})}"
+        root = ET.fromstring(_get(url, 30))
+        for c in root.findall(f"{NS}Contents"):
+            key = c.findtext(f"{NS}Key")
+            out.append({"key": key, "size": int(c.findtext(f"{NS}Size") or 0), "etag": (c.findtext(f"{NS}ETag") or "").strip('"')})
+        if root.findtext(f"{NS}IsTruncated") != "true" or not out:
+            return out
+        marker = root.findtext(f"{NS}NextMarker") or out[-1]["key"]
+
+
+def _months(start: str, end: str) -> list[str]:
+    y, m = int(start[:4]), int(start[5:7])
+    out = []
+    while f"{y:04d}-{m:02d}" <= end[:7]:
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def files(dataset: str, symbol: str, start: str, today: str) -> list[dict]:
+    """The dataset's zip files of a symbol from `start` (YYYY-MM-DD) to before `today`: monthly files where a month
+    is published, daily files for the other days. [{key, size, etag, period, start}] (start: the first day)."""
+    base, mid = PATHS[dataset]
+    name = re.compile(rf"{re.escape(symbol)}-{re.escape(mid)}-(\d{{4}}-\d{{2}}(?:-\d{{2}})?)\.zip$")
+
+    def found(period: str, prefix: str) -> list[dict]:
+        out = []
+        for f in listing(base.format(period=period, symbol=symbol) + prefix):
+            m = name.search(f["key"])
+            if m:
+                d = m.group(1)
+                out.append({**f, "period": period, "start": d if len(d) == 10 else d + "-01"})
+        return out
+
+    months = _months(start, today)
+    monthly = [f for f in found("monthly", "") if f["start"][:7] in months] if "monthly" in PERIODS[dataset] else []
+    covered = {f["start"][:7] for f in monthly}
+    left = [m for m in months if m not in covered]
+    daily = []
+    if "daily" in PERIODS[dataset] and left:
+        if len(left) <= 3:   # by file-name prefix: one short page per month
+            for m in left:
+                daily += found("daily", f"{symbol}-{mid}-{m}")
+        else:
+            daily = [f for f in found("daily", "") if f["start"][:7] in left]
+    return [f for f in monthly + daily if f["start"] >= start[:7] and f["start"] < today
+            and (f["period"] == "monthly" or f["start"] >= start)]
+
+
+def download(key: str) -> bytes:
+    """The file's bytes, checked against its .CHECKSUM (SHA-256)."""
+    data = _get(FILE_URL + key, 300)
+    want = _get(FILE_URL + key + ".CHECKSUM", 30).decode().split()[0].lower()
+    if hashlib.sha256(data).hexdigest() != want:
+        raise VisionError(f"{key.rsplit('/', 1)[-1]}: checksum mismatch")
+    return data
+
+
+def _rows(data: bytes):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for name in z.namelist():
+            with z.open(name) as fh:
+                for row in csv.reader(io.TextIOWrapper(fh, "utf-8")):
+                    if row and row[0][:1].isdigit():   # header rows (newer files) start with a letter
+                        yield row
+
+
+def _ts(v: str) -> str:
+    """A Vision time (ms; µs in newer spot files; or 'YYYY-MM-DD HH:MM:SS') as ClickHouse DateTime text (UTC)."""
+    if "-" in v:
+        return v[:19]
+    n = int(float(v))
+    if n > 10 ** 14:      # microseconds
+        n //= 1000
+    return datetime.fromtimestamp(n // 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def parse(dataset: str, symbol: str, data: bytes) -> dict:
+    """table -> rows of one file."""
+    if dataset == "klines":
+        k, f = [], []
+        for r in _rows(data):
+            t = _ts(r[0])
+            k.append({"symbol": symbol, "timestamp": t, "open": float(r[1]), "high": float(r[2]), "low": float(r[3]),
+                      "close": float(r[4]), "volume": float(r[5])})
+            f.append({"symbol": symbol, "timestamp": t, "quote_volume": float(r[7]), "trades": int(float(r[8])),
+                      "taker_buy_volume": float(r[9]), "taker_buy_quote_volume": float(r[10])})
+        return {"backtest_1m_klines": k, "klines_1m_flow": f}
+    if dataset == "funding":   # calc_time, funding_interval_hours, last_funding_rate (no mark price: filled from klines)
+        out = []
+        for r in _rows(data):
+            t = _ts(r[0])
+            out.append({"symbol": symbol, "funding_time": t[:17] + "00", "funding_rate": float(r[2]), "mark_price": 0.0})
+        return {"funding_rates": out}
+    if dataset == "metrics":
+        out = []
+        for r in _rows(data):
+            g = lambda i: float(r[i]) if i < len(r) and r[i] not in ("", None) else 0.0   # noqa: E731
+            out.append({"symbol": symbol, "timestamp": _ts(r[0]), "oi": g(2), "oi_usd": g(3), "top_account_lsr": g(4),
+                        "top_position_lsr": g(5), "global_lsr": g(6), "taker_buy_sell_ratio": g(7)})
+        return {"futures_metrics_5m": out}
+    raise ValueError(dataset)

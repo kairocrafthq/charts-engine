@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "note": "The cloud functions the User Engine calls by name (POST /api/engine/rpc). The engine's tests check it calls only these; the cloud's tests check it serves each of them.",
+  "functions": {
+    "alerts.engine_alerts": "account",
+    "alerts.record_pass": "user",
+    "cloudrpc.whoami": "account",
+    "paper.active_papers": "account",
+    "paper.get_paper": "user",
+    "paper.record_step": "user",
+    "screener.get_screen": "user",
+    "screener.get_strategy": "user",
+    "store.active_layout": "user",
+    "store.get_script": "user",
+    "store.list_drawings": "user",
+    "store.list_watchlists": "user",
+    "terms.accept": "user",
+    "terms.accepted": "user",
+    "trading.accounts": "user",
+    "trading.check_user": "user",
+    "trading.ensure_accounts": "user",
+    "trading.open_work": "account",
+    "trading.strategy_close": "user",
+    "trading.strategy_open": "user"
+  },
+  "direct": [
+    "licence.renew"
+  ]
+}

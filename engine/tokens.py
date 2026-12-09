@@ -1,0 +1,59 @@
+"""The users' access tokens: the cloud signs a short-lived EdDSA JWT for the signed-in user with the user's id, name,
+admin flag, plan and limits and publishes its public keys at `{CLOUD_URL}/api/auth/jwks`. The engine accepts
+`Authorization: Bearer <token>`, verified with those keys (cached), and builds the user from the claims: it has no
+users table."""
+import json
+import threading
+import time
+import urllib.request
+
+from . import config, jwt
+from .user import User
+
+_lock = threading.Lock()
+_jwks = {"keys": {}, "at": 0.0, "tried": 0.0}
+_verified: dict[str, tuple[float, User]] = {}
+
+
+def _keys(refresh: bool = False) -> dict:
+    with _lock:
+        stale = time.time() - _jwks["at"] > 600
+        if (refresh or stale) and time.time() - _jwks["tried"] > 30:
+            _jwks["tried"] = time.time()
+            if not config.CLOUD_URL:
+                raise jwt.JWTError("CLOUD_URL is not set")
+            try:
+                with urllib.request.urlopen(config.CLOUD_URL + "/api/auth/jwks", timeout=10) as r:
+                    _jwks["keys"] = jwt.keys_from_jwks(json.loads(r.read()))
+                    _jwks["at"] = time.time()
+            except Exception as e:
+                if not _jwks["keys"]:
+                    raise jwt.JWTError(f"The cloud's keys are not reachable: {e}") from None
+        return _jwks["keys"]
+
+
+def user_from_bearer(headers) -> User | None:
+    h = headers.get("Authorization") or ""
+    if not h.lower().startswith("bearer "):
+        return None
+    token = h[7:].strip()
+    hit = _verified.get(token)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    try:
+        claims = jwt.decode(token, _keys(), audience=config.ENGINE_AUDIENCE, issuer=config.JWT_ISSUER)
+    except jwt.JWTError as e:
+        if str(e) != "Unknown key":
+            return None
+        try:
+            claims = jwt.decode(token, _keys(refresh=True), audience=config.ENGINE_AUDIENCE, issuer=config.JWT_ISSUER)
+        except jwt.JWTError:
+            return None
+    u = User(id=str(claims["sub"]), username=str(claims.get("name") or ""), display_name=str(claims.get("dn") or ""),
+                  email="", is_admin=bool(claims.get("adm")), auth_provider="cloud", plan=str(claims.get("plan") or ""),
+                  plan_name=str(claims.get("plan_name") or ""),
+                  limits=claims.get("limits") if isinstance(claims.get("limits"), dict) else {})
+    if len(_verified) > 5000:
+        _verified.clear()
+    _verified[token] = (float(claims["exp"]), u)
+    return u

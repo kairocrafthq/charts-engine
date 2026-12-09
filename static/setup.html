@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>User Engine setup · Kairocraft Charts</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 12l4-5 3 3 6-8' stroke='%232962ff' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/site/site.css">
+</head>
+<body>
+<header class="top"><div class="wrap top-in"><span class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17l6-7 4 4 9-11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>User Engine</span></span>
+<nav class="nav"><a href="/app" data-testid="setup-open-app">Open the app</a></nav></div></header>
+<main id="main" class="wrap band first">
+<h1>Set up this User Engine</h1>
+<p class="lead measure">The engine serves your market data, screener, backtests and 24/7 alerts from this machine. It needs
+the cloud, a pairing with your account and a licence; ClickHouse holds the market history.</p>
+<ol class="checks measure" data-testid="setup-checks">
+<li data-check="cloud"><span class="dot"></span><div><strong>The cloud</strong><div class="muted small" data-testid="setup-cloud">…</div></div></li>
+<li data-check="paired"><span class="dot"></span><div><strong>Paired with your account</strong><div class="muted small" data-testid="setup-paired">…</div></div></li>
+<li data-check="licence"><span class="dot"></span><div><strong>Licence</strong><div class="muted small" data-testid="setup-licence">…</div></div></li>
+<li data-check="clickhouse"><span class="dot"></span><div><strong>ClickHouse (market history)</strong><div class="muted small" data-testid="setup-clickhouse">…</div></div></li>
+</ol>
+<section id="pair" class="measure" hidden>
+<h2>Pair with your account</h2>
+<ol class="steps">
+<li>In the app (Premium), open the user menu → <em>User Engine…</em> → <em>Pairing code</em>.</li>
+<li>Enter the code here within 15 minutes.</li>
+</ol>
+<p class="small" id="token-note" hidden data-testid="setup-token-note">This engine pairs only through the setup link
+the installer printed (it ends in <code>?token=…</code>). Lost it? <code>grep SETUP_TOKEN .env</code> in the engine's folder.</p>
+<form id="pair-form" class="pair-form">
+<label for="code">Pairing code</label>
+<input id="code" name="code" autocomplete="one-time-code" placeholder="ABCD-EFGH" maxlength="9" required data-testid="setup-code">
+<label for="name">Name of this engine</label>
+<input id="name" name="name" placeholder="Home server" maxlength="60" data-testid="setup-name">
+<button class="btn primary" type="submit" data-testid="setup-pair">Pair</button>
+<p class="small" role="status" data-testid="setup-msg"></p>
+</form>
+</section>
+<p class="muted small" data-testid="setup-version"></p>
+</main>
+<script type="module" src="/site/setup.js"></script>
+</body>
+</html>

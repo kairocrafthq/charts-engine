@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""The User Engine's server (stdlib only): market data, the screener and strategy tester, the collector, and the
+alert, paper and trading loops for its account. Users come as bearer JWTs signed by the cloud; the engine serves
+only with a valid licence and only its own account (the users of its engine key).
+
+  python3 server.py
+"""
+import hmac
+import json
+import mimetypes
+import re
+import sys
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from engine import alerts, ch, cloudrpc, config, datasources, flow, licence, live, market, paper, plans, screener, tokens, trading
+from engine.collector import core as collector, terms as collector_terms
+
+
+MARKET_ROUTES = {"symbols", "timeframes", "bars", "flow", "quotes", "symbol", "listing", "screener", "backtest", "optimize"}
+ADMIN_ROUTES = {"datasources", "ratelimit", "collector"}   # the engine's own data sources, collector, exchange budget
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, msg: str):
+        super().__init__(msg)
+        self.status, self.msg = status, msg
+
+
+_AUTH_HITS: dict = {}
+_AUTH_LOCK = threading.Lock()
+
+
+def _auth_rate(ip: str, sub: str) -> None:
+    """Per address and route: AUTH_RATE_LIMIT (20) tries in 5 minutes."""
+    now = time.time()
+    with _AUTH_LOCK:
+        if len(_AUTH_HITS) > 10000:
+            _AUTH_HITS.clear()
+        hits = [t for t in _AUTH_HITS.get((ip, sub), []) if now - t < 300]
+        if len(hits) >= config.AUTH_RATE_LIMIT:
+            raise HttpError(429, "Too many attempts, try again in a few minutes")
+        hits.append(now)
+        _AUTH_HITS[(ip, sub)] = hits
+
+
+def _symbol(v) -> str:
+    s = (v or "").strip()
+    if ":" not in s and s:
+        r = datasources.resolve(s.upper())
+        s = f"{r[0].prefix}:{r[1]}" if r else s
+    if not s or not market.known_symbol(s):
+        raise HttpError(404, f"Unknown symbol: {s}")
+    return s
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "UserEngine/1.0"
+    protocol_version = "HTTP/1.1"
+
+    # ------------------------------------------------------------------ plumbing
+    def log_message(self, fmt, *args):
+        if args and isinstance(args[0], str) and "/api/" in args[0]:
+            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+    def _raw_body(self) -> bytes:
+        """The request body, read once (a refused request's body is drained after it: _dispatch)."""
+        if getattr(self, "_raw", None) is None:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 5_000_000:
+                self.close_connection = True   # not read: the connection cannot be reused
+                raise HttpError(413, "Body too large")
+            self._raw = self.rfile.read(n) if n > 0 else b""
+        return self._raw
+
+    def _body(self):
+        raw = self._raw_body()
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise HttpError(400, "Invalid JSON")
+
+    def _send(self, status: int, body: bytes, ctype: str, extra_headers: dict | None = None, cache: str = "no-store"):
+        if len(body) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+            import gzip
+            body = gzip.compress(body, 5)
+            extra_headers = {**(extra_headers or {}), "Content-Encoding": "gzip"}
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        for k, v in {**self._cors(), **(extra_headers or {})}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, status=200):
+        self._send(status, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
+
+    def _user(self):
+        user = tokens.user_from_bearer(self.headers)
+        if not user:
+            raise HttpError(401, "Login required")
+        return user
+
+    def _ip(self) -> str:
+        fwd = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip() if config.TRUST_PROXY else ""
+        return fwd or self.client_address[0]
+
+    def _cors(self) -> dict:
+        """The engine answers the cloud UI's origin (ALLOWED_ORIGINS): bearer tokens, no cookies."""
+        origin = (self.headers.get("Origin") or "").rstrip("/")
+        if not origin or origin not in config.ALLOWED_ORIGINS:
+            return {}
+        return {"Access-Control-Allow-Origin": origin, "Vary": "Origin",
+                "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS", "Access-Control-Max-Age": "600"}
+
+    # ------------------------------------------------------------------ dispatch
+    def do_OPTIONS(self):
+        """CORS preflight, with Chrome's private network access (an https page calling http://localhost)."""
+        h = self._cors()
+        if h and self.headers.get("Access-Control-Request-Private-Network") == "true":
+            h["Access-Control-Allow-Private-Network"] = "true"
+        self.send_response(204 if h else 403)
+        for k, v in h.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("GET")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def _dispatch(self, method: str):
+        self._raw = None
+        try:
+            self._route(method)
+        finally:
+            # a request answered without reading its body: drain it, or its bytes would be read as the next request
+            if self._raw is None and not self.close_connection:
+                try:
+                    self._raw_body()
+                except HttpError:
+                    pass
+
+    def _route(self, method: str):
+        url = urlparse(self.path)
+        try:
+            if url.path.startswith("/api/"):
+                q = {k: v[-1] for k, v in parse_qs(url.query).items()}
+                self._api(method, url.path[5:].strip("/").split("/"), q)
+            elif method == "GET" and url.path.rstrip("/") in ("", "/setup"):
+                self._static("/setup.html")     # the setup page
+            elif method == "GET" and url.path.startswith("/site/"):
+                self._static(url.path)
+            else:
+                raise HttpError(404, "Not found")
+        except HttpError as e:
+            self._json({"error": e.msg}, e.status)
+        except screener.BTError as e:
+            self._json({"error": str(e)}, e.status)
+        except plans.PlanLimit as e:
+            self._json({"error": str(e), "plan_limit": True}, 402)
+        except market.NotFound as e:
+            self._json({"error": str(e)}, 404)
+        except ch.CHError as e:
+            sys.stderr.write(f"ClickHouse error: {e}\n")
+            self._json({"error": "Database error", "detail": str(e)[:500]}, 502)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            traceback.print_exc()
+            self._json({"error": "Server error"}, 500)
+
+    def _static(self, path: str):
+        f = (config.STATIC_DIR / path.lstrip("/")).resolve()
+        if not str(f).startswith(str(config.STATIC_DIR.resolve())) or not f.is_file():
+            raise HttpError(404, "Not found")
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript",):
+            ctype += "; charset=utf-8"
+        self._send(200, f.read_bytes(), ctype, cache="no-cache")
+
+    # ------------------------------------------------------------------ API
+    def _api(self, method: str, parts: list[str], q: dict):
+        route = parts[0]
+        if route == "version":
+            return self._json(version_info())
+        if route == "licence" and not parts[1:]:
+            return self._json(licence.status())        # this engine's licence (the UI's banner)
+        if route == "setup":
+            return self._setup(method, parts[1:])
+        if not (route in MARKET_ROUTES or (route == "admin" and parts[1:2] and parts[1] in ADMIN_ROUTES)
+                or (route == "engine" and parts[1:2] and parts[1] in ("pair", "status"))):
+            raise HttpError(404, "Served by the cloud")   # the users' content, accounts and billing
+
+        user = self._user()
+        uid = user.id
+        # the engine serves its account only (once paired; before, any signed-in user of the cloud may pair it)
+        own = cloudrpc.owners()
+        engine_owner = bool(own and uid in own)
+        if engine_owner:
+            collector.note_activity()   # someone uses the engine: the collector's REST share drops
+        if own and not engine_owner and parts[:2] != ["engine", "status"]:
+            raise HttpError(403, "This User Engine belongs to another account")
+        if route == "engine":
+            return self._engine(method, parts[1:], uid)
+        lic = licence.status()   # no valid licence: only pairing and the status (no grace)
+        if not lic["ok"]:
+            raise HttpError(403, lic["error"])
+
+        if route == "admin":   # the engine's data sources, collector and exchange budget: its account's users
+            if not engine_owner:
+                raise HttpError(403, "Forbidden")
+            return self._admin(method, parts[1:], q, uid)
+
+        # ---- market data
+        if route == "symbols":
+            return self._json({"symbols": market.symbols(),
+                               "sources": [{"prefix": x.prefix, "name": x.cfg["name"], "live": x.live,
+                                            "timeframes": list(x.plan.keys()),
+                                            "flow": sorted(flow.available(x) - {"taker"})} for x in datasources.sources()]})
+        if route == "timeframes":
+            return self._json({"timeframes": [{"tf": k, "seconds": v} for k, v in market.TIMEFRAMES.items()]})
+        if route == "bars":
+            sym = _symbol(q.get("symbol"))
+            tf = q.get("tf", "1h")
+            if tf not in market.TIMEFRAMES:
+                raise HttpError(400, "Invalid timeframe")
+            to = int(q["to"]) if q.get("to") else None
+            limit = int(q.get("limit", 1500))
+            return self._json({"symbol": sym, "tf": tf, **market.chart_bars(sym, tf, to, limit)})
+        if route == "flow":
+            sym = _symbol(q.get("symbol"))
+            tf = q.get("tf", "1h")
+            if tf not in market.TIMEFRAMES:
+                raise HttpError(400, "Invalid timeframe")
+            try:
+                return self._json(flow.series(sym, tf, q.get("kind", ""), int(q.get("from") or 0), int(q.get("to") or 0)))
+            except ValueError as e:
+                raise HttpError(400, str(e))
+        if route == "quotes":
+            syms = [s.strip() for s in q.get("symbols", "").split(",") if s.strip()][:500]
+            return self._json({"quotes": market.quotes(syms)})
+        if route == "symbol":
+            return self._json(market.symbol_info(_symbol(q.get("symbol"))))
+        if route == "listing":
+            name = str(q.get("symbol", "")).split(":")[-1].upper()
+            if not re.fullmatch(r"[A-Z0-9_]{2,40}", name):
+                raise HttpError(400, "Invalid symbol")
+            return self._json(live.listing(name))
+
+        # ---- screener and strategy tester (backtester service)
+        try:
+            if route == "screener" and method == "GET" and parts[1:2] == ["meta"]:
+                return self._json(screener.meta())
+            if route == "screener" and method == "POST" and parts[1:2] == ["run"]:
+                return self._json(screener.run(uid, self._body().get("spec") or {}))
+            if route == "optimize" and method == "POST":
+                return self._json(screener.optimize(user, self._body()))
+            if route == "backtest" and method == "POST":
+                return self._json(screener.backtest(user, self._body()))
+        except ValueError as e:
+            raise HttpError(400, str(e))
+        raise HttpError(404, "Not found")
+
+    def _setup(self, method: str, sub: list[str]):
+        """The setup page: the engine's checks, and pairing with a one-time code made in the app."""
+        if sub == ["status"] and method == "GET":
+            return self._json(setup_status())
+        if sub == ["pair"] and method == "POST":
+            _auth_rate(self._ip(), "setup")
+            b = self._body()
+            if config.SETUP_TOKEN and not hmac.compare_digest(str(b.get("token") or ""), config.SETUP_TOKEN):
+                raise HttpError(403, "Open the setup link the installer printed (it carries the setup token)")
+            try:
+                cloudrpc.pair_code(str(b.get("code") or ""), str(b.get("name") or "").strip()[:60])
+            except PermissionError as e:
+                raise HttpError(403, str(e))
+            except ValueError as e:
+                raise HttpError(400, str(e))
+            except cloudrpc.RPCError as e:
+                raise HttpError(502, str(e))
+            return self._json(setup_status())
+        raise HttpError(404, "Not found")
+
+    def _engine(self, method: str, sub: list[str], uid: str):
+        """The engine's link to the cloud, for the app's User Engine dialog."""
+        if sub == ["status"] and method == "GET":
+            st = cloudrpc.status()
+            mine = uid in st["users"]
+            lic = licence.status()
+            return self._json({**st, "users": st["users"] if mine else [], "mine": mine,
+                               "licence": lic if mine else {"ok": lic["ok"]}})
+        if sub == ["pair"] and method == "POST":
+            try:
+                users = cloudrpc.pair(uid, str(self._body().get("key") or "").strip())
+            except PermissionError as e:
+                raise HttpError(403, str(e))
+            except cloudrpc.RPCError as e:
+                raise HttpError(400, f"The cloud did not accept the key: {e}")
+            except ValueError as e:
+                raise HttpError(400, str(e))
+            return self._json({"paired": True, "users": users, "mine": True})
+        raise HttpError(404, "Not found")
+
+    def _admin(self, method: str, sub: list[str], q: dict, uid: str):
+        what = sub[0] if sub else ""
+        if what == "collector":
+            return self._collector(method, sub[1:], q, uid)
+        if what == "ratelimit" and method == "GET":
+            return self._json({"usage": live.usage(), "budget": live.WEIGHT_BUDGET})
+        if what == "datasources":
+            act = sub[1] if len(sub) > 1 else ""
+            try:
+                if method == "GET" and not act:
+                    return self._json({"datasources": [x.public() for x in datasources.sources(enabled_only=False)],
+                                       "timeframes": list(datasources.APP_TFS)})
+                if method == "POST" and act == "test":
+                    return self._json(datasources.test_connection(self._body()))
+                if method == "POST" and act == "discover":
+                    return self._json(datasources.discover(self._body()))
+                if method == "POST" and not act:
+                    ds = datasources.save(self._body())
+                    market.invalidate_symbols()
+                    return self._json({"datasource": ds})
+                if method == "DELETE" and act:
+                    datasources.delete(act)
+                    market.invalidate_symbols()
+                    return self._json({"ok": True})
+            except ValueError as e:
+                raise HttpError(400, str(e))
+            except ch.CHError as e:
+                raise HttpError(400, f"ClickHouse: {str(e)[:300]}")
+        raise HttpError(404, "Not found")
+
+    def _collector(self, method: str, sub: list[str], q: dict, uid: str):
+        """The market data collector: its dashboard and settings."""
+        what = sub[0] if sub else ""
+        try:
+            if method == "GET" and not what:
+                return self._json(collector.status())
+            if method == "PUT" and not what:
+                return self._json({"settings": collector.save_settings(self._body())})
+            if method == "POST" and what == "terms":
+                b = self._body()
+                if not b.get("accept"):
+                    raise HttpError(400, "Read and accept the terms first")
+                rec = collector_terms.accept(uid, collector.TERMS_VERSION, collector_terms.SOURCES)
+                collector.terms_accepted(fresh=True)
+                return self._json({"terms": rec})
+            if method == "POST" and what == "start":
+                collector.save_settings({"enabled": True})
+                collector.start_loop()
+                return self._json(collector.status())
+            if method == "POST" and what == "pause":
+                collector.save_settings({"enabled": False})
+                collector.stop()
+                collector.start_loop()   # the loop stays, idle ("off") until started again
+                return self._json(collector.status())
+            if method == "GET" and what == "coverage":
+                return self._json(collector.coverage(_symbol(q.get("symbol")).split(":")[-1], int(q.get("days") or 90)))
+            if method == "POST" and what == "refetch":
+                b = self._body()
+                return self._json({"files": collector.refetch(str(b.get("symbol") or "").upper(), str(b.get("from") or "")[:10],
+                                                              str(b.get("to") or "")[:10])})
+            if method == "DELETE" and what == "data":
+                if collector.settings()["enabled"]:
+                    raise HttpError(400, "Pause the collector first")
+                return self._json({"dropped": collector.drop_data()})
+        except ValueError as e:
+            raise HttpError(400, str(e))
+        raise HttpError(404, "Not found")
+
+
+def version_info() -> dict:
+    try:
+        build = json.loads((config.ROOT / "package.json").read_text()).get("version", "")
+    except (OSError, ValueError):
+        build = ""
+    return {"api": config.API_VERSION, "build": build, "role": "engine", "features": {"market": True, "content": False}}
+
+
+def setup_status() -> dict:
+    """The setup page: what the engine needs to serve — the cloud, the pairing, the licence and ClickHouse (market
+    data). No account names: the page answers anyone who reaches the engine."""
+    st = cloudrpc.status(fresh=True)
+    lic = licence.status()
+    out = {**version_info(), "cloud_url": config.CLOUD_URL, "paired": bool(st["paired"] and st["users"]),
+           "setup_token": bool(config.SETUP_TOKEN),
+           "env_key": bool(st.get("env")), "cloud_error": st.get("error") or "",
+           "licence": {k: lic.get(k) for k in ("ok", "plan", "exp", "error")}}
+    try:
+        n = ch.app.query("SELECT count() AS n FROM system.tables WHERE database = {d:String}", {"d": config.CH_MARKET_DB})
+        out["clickhouse"] = {"ok": True, "tables": int(n[0]["n"]) if n else 0}
+    except Exception as e:   # noqa: BLE001
+        out["clickhouse"] = {"ok": False, "error": str(e)[:200]}
+    return out
+
+
+def main():
+    datasources.bootstrap_default()   # the data sources, the screener's caches
+    screener.warm_up()
+    if not cloudrpc.ready():
+        print("User Engine: not paired yet (open /setup on this engine's address with a pairing code from the app, "
+              "or ENGINE_KEY): it serves nothing until then", file=sys.stderr)
+    # the loops read the users' definitions from the cloud and write their results back (engine/cloudrpc.py)
+    alerts.start_engine()
+    paper.start_engine()
+    trading.start_engine()
+    licence.start_loop()     # the licence: from the last run, renewed every hour
+    collector.start_loop()   # the market data collector (idle until started and its terms accepted)
+    srv = ThreadingHTTPServer((config.HOST, config.PORT), Handler)
+    srv.daemon_threads = True
+    print(f"User Engine: http://{config.HOST}:{config.PORT}", file=sys.stderr)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
