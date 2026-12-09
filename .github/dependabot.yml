@@ -30,6 +30,12 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+  - package-ecosystem: pip
+    directory: /tests
+    schedule: { interval: weekly }
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker-compose   # ClickHouse, Caddy, Tailscale, cloudflared in deploy/ (tag@digest)
     directory: /deploy
     schedule: { interval: weekly }

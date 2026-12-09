@@ -281,8 +281,40 @@ an egress proxy that allows only these hosts.
 
 Your exchange API keys never reach the engine: real orders go from your browser, and paper trading is simulated.
 
+## What the app in your browser can do with your engine
+
+The app (charts.kairocraft.io) is JavaScript that our cloud serves; it runs in your browser and calls your engine's
+API directly — that is how the charts get their data. The engine allows exactly this: it answers only the app's
+origin (`ALLOWED_ORIGINS`, CORS), only requests carrying a token our cloud signed for a user of **your account**
+(no cookies; another account gets 403), and only while its licence is valid. So whoever controls the app's
+JavaScript can use your engine's API as your open app does. What that API gives:
+
+| The app's token can | It cannot |
+|---|---|
+| read market data: symbols, bars, order flow, quotes (`/api/symbols`, `/api/bars`, `/api/flow`, …) | change the engine's settings: data sources, collector, exchange budget and access need you to **sign in on the engine's own page** (a token bound to this engine; the app's token gets 403) |
+| run the screener, backtests and the optimizer on that data | read a stored password, API key or tunnel token: the API returns only whether one is set (they are encrypted with `SECRET_KEY`) |
+| place **paper** orders (simulated, at the last price) | trade on an exchange: your exchange API keys are never on the engine; real orders go from your browser |
+| read the engine's status and licence | run commands, read or write files, or send its own SQL: the queries are fixed, on the tables you mapped |
+
+Custom indicators (yours, or ones you added from the community list) run in the jsworker, which has no network.
+
+**Why the risk is low with the bundled ClickHouse.** It holds only market data the collector fetched from the
+exchanges' public APIs — bars, trades, funding, open interest: nothing about you, nothing that is not public anyway.
+It has no published port (only the engine reaches it, inside the compose network), and its password is in `.env`,
+never sent over the API. At worst, a misused API reads public market data or keeps the machine busy with screens
+and backtests; the engine listens on `127.0.0.1` unless you change `ENGINE_BIND`.
+
+**With your own ClickHouse as a data source**, give the engine a **read-only user** limited to the databases it
+reads (the engine's page warns when the user can write). Then even a misused engine cannot change your data or
+read other databases.
+
+To be complete: the tokens come from our cloud, so a compromise of the cloud itself could also sign a settings
+token for your engine. Signing in on the engine's page is checked against the engine's pairing; you can revoke the
+engine in the app at any time (it stops serving), and stopping it (`docker compose stop`) ends all access.
+
 ## Security and transparency
 
+[![tests](https://github.com/kairocrafthq/charts-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/tests.yml)
 [![trivy](https://github.com/kairocrafthq/charts-engine/actions/workflows/trivy.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/trivy.yml)
 [![malware scan](https://github.com/kairocrafthq/charts-engine/actions/workflows/malware.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/malware.yml)
 [![codeql](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml)
@@ -290,7 +322,8 @@ Your exchange API keys never reach the engine: real orders go from your browser,
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/kairocrafthq/charts-engine/badge)](https://scorecard.dev/viewer/?uri=github.com/kairocrafthq/charts-engine)
 [![licence: ELv2](https://img.shields.io/badge/licence-ELv2-blue)](LICENSE)
 
-You run this code on your machine, so you should be able to check what it does. The source is all here, the images
+You run this code on your machine, so you should be able to check what it does. Found a vulnerability? Report it
+privately: [SECURITY.md](SECURITY.md). The source is all here, the images
 are built from it by the public workflow [`images.yml`](.github/workflows/images.yml), and the scans below run in
 public on every change and **every day**.
 

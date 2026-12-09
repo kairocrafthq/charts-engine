@@ -1,0 +1,2 @@
+# the engine unit tests (.github/workflows/tests.yml, images.yml): only cryptography (engine/secretbox.py) beyond the standard library
+cryptography>=50,<51
