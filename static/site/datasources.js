@@ -73,7 +73,7 @@ export function datasourceEditor(body, api) {
       port: el('input', { value: port, style: { maxWidth: '90px' } }),
       user: el('input', { value: d.user, 'data-testid': 'ds-user' }),
       password: el('input', { type: 'password', placeholder: d.has_password ? '•••••• (type to change)' : '', autocomplete: 'new-password', 'data-testid': 'ds-password' }),
-      live: el('select', {}, [['', 'None (ClickHouse only)'], ['binance-futures', 'Binance USDT-M Futures'], ['binance-spot', 'Binance Spot']].map(([v, l]) => el('option', { value: v, selected: v === (d.live || '') }, l))),
+      live: el('select', {}, [['', 'None (ClickHouse only)'], ['binance-futures', 'Binance USDT-M Futures'], ['binance-spot', 'Binance Spot'], ['binance-coinm', 'Binance COIN-M Futures']].map(([v, l]) => el('option', { value: v, selected: v === (d.live || '') }, l))),
       recent: el('input', { value: d.recent || '', list: 'ds-table-list', placeholder: 'optional, e.g. live_1m_klines', spellcheck: 'false', 'data-testid': 'ds-recent' }),
       enabled: el('input', { type: 'checkbox', checked: d.enabled !== false }),
       database: el('select', { 'data-testid': 'ds-database' }, d.database ? el('option', { value: d.database }, d.database) : null),

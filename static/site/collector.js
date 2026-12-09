@@ -32,6 +32,10 @@ export function collectorPanel(body, api) {
       top_n: el('input', { type: 'number', min: 1, max: 1000, value: s.top_n, 'data-testid': 'col-topn', style: { width: '70px' } }),
       symbols: el('input', { value: (s.symbols || []).join(' '), placeholder: 'BTCUSDT ETHUSDT', 'data-testid': 'col-symbols', style: { width: '260px' } }),
       live: el('input', { type: 'checkbox', checked: s.live, 'data-testid': 'col-live' }),
+      // markets (phase 4): USDT-M, COIN-M (a list or every perpetual), options (the BVOL volatility index)
+      mk: [['um', 'USDT-M futures (the symbols above)'], ['cm', 'COIN-M futures'], ['options', 'Options: the BVOL volatility index (BTCBVOLUSDT, ETHBVOLUSDT; Vision, a day behind)']]
+        .map(([k, t]) => [k, el('input', { type: 'checkbox', checked: (s.markets || ['um']).includes(k), 'data-testid': `col-mk-${k}` }), t]),
+      cm: el('input', { value: (s.cm_symbols || []).join(' '), placeholder: 'empty: every perpetual (BTCUSD_PERP …)', 'data-testid': 'col-cm-symbols', style: { width: '260px' } }),
       ds: DS.map(([k, t]) => [k, el('input', { type: 'checkbox', checked: s.datasets.includes(k), 'data-testid': `col-ds-${k}` }), t]),
       trades: el('input', { value: (s.trades_symbols || []).join(' '), placeholder: 'BTCUSDT ETHUSDT', 'data-testid': 'col-trades-symbols', style: { width: '260px' } }),
       tdays: el('input', { type: 'number', min: 1, max: 365, value: s.trades_days, 'data-testid': 'col-trades-days', style: { width: '60px' } }),
@@ -43,6 +47,7 @@ export function collectorPanel(body, api) {
         await api.save({ database: f.database.value, start: f.start.value, universe: f.universe.value, top_n: +f.top_n.value,
           symbols: f.symbols.value, live: f.live.checked, datasets: f.ds.filter(([, c]) => c.checked).map(([k]) => k),
           trades_symbols: f.trades.value, trades_days: +f.tdays.value,
+          markets: f.mk.filter(([, c]) => c.checked).map(([k]) => k), cm_symbols: f.cm.value,
           ceiling_busy: +f.busy.value / 100, ceiling_idle: +f.idle.value / 100 });
         toast('Collector settings saved', 'ok'); form = null; render();
       } catch (e) { toast(e.message, 'error'); }
@@ -52,10 +57,12 @@ export function collectorPanel(body, api) {
       el('div', { class: 'form-grid' },
         el('label', {}, 'Database'), el('div', {}, f.database, el('span', { class: 'help' }, ' in the engine\'s ClickHouse; tables of another ingestion are left alone')),
         el('label', {}, 'Symbols'), el('div', {}, f.universe, ' ', f.top_n, ' ', f.symbols),
+        el('label', {}, 'Markets'), el('div', {}, ...f.mk.map(([k, c, t]) => el('label', { style: { display: 'block' } }, c, ' ', t, k === 'cm' ? el('span', {}, ' ', f.cm) : '')),
+          el('div', { class: 'help' }, 'Each market has its own database (<database>_cm, <database>_options) and data source (BINANCECM, BVOL). COIN-M volume is in contracts (100 USD for BTC, 10 USD for the others).')),
         el('label', {}, 'History from'), f.start,
         el('label', {}, 'Datasets'), el('div', {}, ...f.ds.map(([, c, t]) => el('label', { style: { display: 'block' } }, c, ' ', t))),
         el('label', {}, 'Trades'), el('div', {}, f.trades, ' kept ', f.tdays, ' days',
-          el('div', { class: 'help' }, 'At most 20 symbols: BTCUSDT\'s aggTrades are 20–160 MB a day to download; stored summed per minute and price level.')),
+          el('div', { class: 'help' }, 'At most 20 symbols (USDT-M, or COIN-M contracts with COIN-M on): BTCUSDT\'s aggTrades are 20–160 MB a day to download; stored summed per minute and price level.')),
         el('label', {}, 'Live streams'), el('label', {}, f.live, ' keep the data current from the exchange\'s streams'),
         el('label', {}, 'API share'), el('div', {}, f.busy, ' % of the IP\'s weight while the engine is in use, ', f.idle, ' % when idle')),
       save);

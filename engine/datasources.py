@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 
-from . import ch, config, localstore
+from . import ch, config, live, localstore
 
 
 # App timeframes: id -> seconds (1M is nominal)
@@ -309,7 +309,7 @@ def save(cfg: dict) -> dict:
         "user": str(cfg.get("user") or "default"), "password_enc": encrypt(password),
         "database": str(cfg["database"]), "tables": json.dumps(tables),
         "columns": json.dumps(columns),
-        "live": cfg.get("live") if cfg.get("live") in ("binance-futures", "binance-spot") else "",
+        "live": cfg.get("live") if cfg.get("live") in live.PROVIDERS else "",
         "recent": recent, "flow": json.dumps(flow),
         "enabled": int(cfg.get("enabled", True)), "sort": int(cfg.get("sort") or 0),
         "updated_at": f"{time.time():.3f}",

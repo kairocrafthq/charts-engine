@@ -18,6 +18,9 @@ PROVIDERS = {
                         "max_limit": 1500, "weight_limit": 2400},
     "binance-spot": {"name": "Binance Spot", "rest": "https://api.binance.com/api/v3", "max_limit": 1000,
                      "weight_limit": 6000},
+    # COIN-M (inverse) futures: contracts of a fixed USD size, margined in the coin (BTCUSD_PERP, BTCUSD_251226)
+    "binance-coinm": {"name": "Binance COIN-M Futures", "rest": "https://dapi.binance.com/dapi/v1", "max_limit": 1500,
+                      "weight_limit": 2400},
 }
 INTERVAL = {"1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1h", "2h": "2h", "4h": "4h",
             "12h": "12h", "1D": "1d", "1W": "1w", "1M": "1M"}
@@ -184,7 +187,7 @@ def symbols(provider: str) -> list[str]:
         # spot: only trading symbols and no permission sets (18 MB, ~100 s from some hosts, down to ~2.6 MB)
         q = "?showPermissionSets=false&symbolStatus=TRADING" if "/api/v3" in PROVIDERS[provider]["rest"] else ""
         info = _get(provider, "/exchangeInfo" + q, timeout=20)
-        rows = [s for s in info.get("symbols", []) if s.get("status") == "TRADING"]
+        rows = [s for s in info.get("symbols", []) if (s.get("status") or s.get("contractStatus")) == "TRADING"]   # COIN-M: contractStatus
         syms = sorted(s["symbol"] for s in rows)
         # symbol -> (base asset, quote asset, contract type: '' on spot, PERPETUAL / CURRENT_QUARTER ... on futures)
         assets = {s["symbol"]: (s.get("baseAsset", ""), s.get("quoteAsset", ""), s.get("contractType", "")) for s in rows}
@@ -265,7 +268,8 @@ def tickers(provider: str) -> dict:
     try:
         rows = _get(provider, "/ticker/24hr", timeout=20)
         out = {r["symbol"]: {"last": float(r["lastPrice"]), "chgp": float(r["priceChangePercent"]),
-                             "qvol": float(r["quoteVolume"])} for r in rows}
+                             # COIN-M has no quote volume: its coin volume × the last price (USD)
+                             "qvol": float(r["quoteVolume"]) if "quoteVolume" in r else float(r.get("baseVolume") or 0) * float(r["lastPrice"])} for r in rows}
     except LiveError as e:
         print(f"ticker {provider}: {e}")
         out = c[1] if c else {}

@@ -1,6 +1,8 @@
 """The User Engine's market data collector: Binance USDT-M
 futures from Binance Vision into the engine's ClickHouse, caught up from REST, kept live from the websocket streams,
-reconciled against Vision and checked for gaps.
+reconciled against Vision and checked for gaps. Optional markets (phase 4): COIN-M futures (the same datasets, their
+own database `<database>_cm` and data source BINANCECM) and options (the BVOL volatility index as 1m bars, database
+`<database>_options`, data source BVOL; Vision's daily files only, a day behind). A symbol's market is in its name.
 
 Runs inside the engine (threads), so its REST calls share the engine's per-IP limiter (engine/live.py) and the
 user's charts come first: the collector sends a REST request only while the IP's used weight is under its ceiling
@@ -21,6 +23,20 @@ from .ws import WebSocket, WSClosed
 
 PROVIDER = "binance-futures"
 STREAM = "wss://fstream.binance.com/market/stream"
+# market -> its database suffix, REST provider, streams, data source (prefix, name)
+MARKETS = {
+    "um": {"suffix": "", "provider": PROVIDER, "stream": STREAM, "prefix": "BINANCE", "name": "Binance (collector)"},
+    "cm": {"suffix": "_cm", "provider": "binance-coinm", "stream": "wss://dstream.binance.com/market/stream",
+           "prefix": "BINANCECM", "name": "Binance COIN-M (collector)"},
+    "options": {"suffix": "_options", "provider": None, "stream": None, "prefix": "BVOL", "name": "Binance options (collector)"},
+}
+OPTION_SYMBOLS = ["BTCBVOLUSDT", "ETHBVOLUSDT"]
+
+
+def market_of(symbol: str) -> str:
+    """COIN-M contracts have an underscore (BTCUSD_PERP, BTCUSD_251226), the BVOL indexes end in BVOLUSDT."""
+    return "options" if symbol.endswith("BVOLUSDT") else "cm" if "_" in symbol else "um"
+
 TERMS_VERSION = "1"
 MAX_STREAMS = 200            # per websocket connection
 DEFAULTS = {
@@ -29,10 +45,12 @@ DEFAULTS = {
     "ceiling_busy": 0.3, "ceiling_idle": 0.6, "register_source": True,
     # the trades dataset (footprint on history): only these symbols (aggTrades are large), kept this many days
     "trades_symbols": [], "trades_days": 30,
+    # markets: um (USDT-M futures), cm (COIN-M futures: cm_symbols, empty = every perpetual), options (BVOL index)
+    "markets": ["um"], "cm_symbols": [],
 }
 MAX_TRADES_SYMBOLS = 20
 PER_SYMBOL = ("trades", "book")   # datasets for the trades symbols only, kept trades_days days
-SOURCE_NAME = "Binance (collector)"
+SOURCE_NAME = MARKETS["um"]["name"]
 
 _lock = threading.RLock()
 _st = {
@@ -71,8 +89,12 @@ def save_settings(patch: dict) -> dict:
                 raise ValueError(f"trades: at most {MAX_TRADES_SYMBOLS} symbols (aggTrades are large)")
         elif k == "trades_days":
             v = max(1, min(int(v), 365))
-        elif k == "symbols":
+        elif k in ("symbols", "cm_symbols"):
             v = sorted({str(s).strip().upper() for s in (v if isinstance(v, list) else str(v).replace(",", " ").split()) if str(s).strip()})[:500]
+            if k == "cm_symbols" and any(market_of(x) != "cm" for x in v):
+                raise ValueError("cm_symbols: COIN-M contracts (BTCUSD_PERP, ETHUSD_251226 …)")
+        elif k == "markets":
+            v = [m for m in MARKETS if m in v] or ["um"]
         elif k == "universe" and v not in ("top", "all", "list"):
             raise ValueError("universe: top, all or list")
         elif k in ("top_n", "parallel"):
@@ -124,12 +146,21 @@ def _client() -> ch.Client:
     return ch.app      # the engine's ClickHouse (CH_URL): its market tables
 
 
-def _db() -> str:
-    return settings()["database"]
+def _db(market: str = "um") -> str:
+    return settings()["database"] + MARKETS[market]["suffix"]
 
 
-def _t(name: str) -> str:
-    return f"{schema.q(_db())}.{schema.q(name)}"
+def _t(name: str, market: str = "um") -> str:
+    return f"{schema.q(_db(market))}.{schema.q(name)}"
+
+
+def _foreign(table: str, market: str = "um"):
+    """Why a market's table is not the collector's (another ingestion's), or None."""
+    return _st["foreign"].get(table if market == "um" else f"{market}:{table}")
+
+
+def _markets(s: dict) -> list[str]:
+    return [m for m in MARKETS if m in s.get("markets", ["um"])]
 
 
 def _err(msg: str) -> None:
@@ -142,11 +173,11 @@ def _ceiling() -> float:
     return s["ceiling_busy"] if time.time() - _activity["at"] < 300 else s["ceiling_idle"]
 
 
-def _rest(path: str):
+def _rest(path: str, provider: str = PROVIDER):
     """A REST GET within the collector's share of the IP's weight (waits for room; never retried in a loop)."""
-    lim = live.PROVIDERS[PROVIDER]["weight_limit"]
+    lim = live.PROVIDERS[provider]["weight_limit"]
     for _ in range(120):
-        u = live.usage().get(PROVIDER) or {}
+        u = live.usage().get(provider) or {}
         fresh = time.time() - u.get("at", 0) < 60
         if time.time() < u.get("until", 0):
             _st["rest"]["events"] = (_st["rest"]["events"] + [{"at": int(time.time()), "what": "backing off (429 / 418)"}])[-20:]
@@ -158,10 +189,38 @@ def _rest(path: str):
     else:
         raise live.RateLimited("the collector's share of the API weight stays used")
     _st["rest"]["calls"] += 1
-    return live._get(PROVIDER, path, timeout=30)
+    return live._get(provider, path, timeout=30)
+
+
+_csize: dict = {"at": 0.0, "v": {}}   # COIN-M symbol -> contract size (USD), from exchangeInfo (hourly)
+
+
+def contract_sizes() -> dict:
+    if time.time() - _csize["at"] > 3600:
+        try:
+            info = live._get("binance-coinm", "/exchangeInfo", timeout=20)
+            _csize.update(at=time.time(), v={x["symbol"]: float(x.get("contractSize") or 0) for x in info.get("symbols", [])})
+        except live.LiveError as e:
+            _err(f"COIN-M exchangeInfo: {e}")
+            _csize["at"] = time.time() - 3000   # again in 10 minutes
+    return _csize["v"]
 
 
 def universe(s: dict) -> list[str]:
+    """Every market's symbols: the USDT-M universe, the COIN-M list (or every perpetual), the BVOL indexes."""
+    out = _um_universe(s) if "um" in _markets(s) else []
+    if "cm" in _markets(s):
+        if s["cm_symbols"]:
+            out += list(s["cm_symbols"])
+        else:
+            assets = live._assets("binance-coinm")
+            out += sorted(x for x in live.symbols("binance-coinm") if (assets.get(x) or ("", "", ""))[2] == "PERPETUAL")
+    if "options" in _markets(s):
+        out += OPTION_SYMBOLS
+    return out
+
+
+def _um_universe(s: dict) -> list[str]:
     if s["universe"] == "list":
         return list(s["symbols"])
     syms = live.symbols(PROVIDER)
@@ -173,28 +232,40 @@ def universe(s: dict) -> list[str]:
     return sorted(perp, key=lambda x: -(tick.get(x) or {}).get("qvol", 0))[:s["top_n"]]
 
 
-def _aggregate(symbol: str | None, start: str, end: str) -> None:
-    """1h / 4h / 1D bars from the 1m bars of [start, end) (whole bars: the range is widened to the bar edges)."""
+def _aggregate(symbol: str | None, start: str, end: str, market: str | None = None) -> None:
+    """1h / 4h / 1D bars from the 1m bars of [start, end) (whole bars: the range is widened to the bar edges); without
+    a symbol: every symbol of the market."""
     c = _client()
+    m = market_of(symbol) if symbol else (market or "um")
     for table, sec in schema.AGG.items():
+        if _foreign(table, m):
+            continue
         cond = "symbol = {s:String} AND " if symbol else ""
         c.execute(
-            f"INSERT INTO {_t(table)} SELECT symbol, toDateTime(intDiv(toUInt32(timestamp), {sec}) * {sec}) AS t, "
+            f"INSERT INTO {_t(table, m)} SELECT symbol, toDateTime(intDiv(toUInt32(timestamp), {sec}) * {sec}) AS t, "
             f"argMin(open, timestamp), max(high), min(low), argMax(close, timestamp), sum(volume) "
-            f"FROM {_t('backtest_1m_klines')} FINAL WHERE {cond}timestamp >= toDateTime(intDiv(toUInt32(toDateTime({{a:String}})), {sec}) * {sec}) "
+            f"FROM {_t('backtest_1m_klines', m)} FINAL WHERE {cond}timestamp >= toDateTime(intDiv(toUInt32(toDateTime({{a:String}})), {sec}) * {sec}) "
             f"AND timestamp < {{b:String}} GROUP BY symbol, t",
             {"s": symbol or "", "a": start, "b": end})
 
 
-def _insert(rows: dict) -> int:
+def _insert(rows: dict, market: str = "um") -> int:
+    """Rows of one market's tables (rows of several symbols: grouped by market by the callers)."""
     n = 0
-    foreign = _st["foreign"]
     for table, rs in rows.items():
-        if rs and not foreign.get(table):
+        if rs and not _foreign(table, market):
             for i in range(0, len(rs), 50000):
-                _client().insert(_t(table), rs[i:i + 50000])
+                _client().insert(_t(table, market), rs[i:i + 50000])
             n += len(rs)
     return n
+
+
+def _insert_by_market(table: str, rows: list) -> None:
+    by: dict = {}
+    for r in rows:
+        by.setdefault(market_of(r["symbol"]), []).append(r)
+    for m, rs in by.items():
+        _insert({table: rs}, m)
 
 
 # ------------------------------------------------------------------ backfill (Vision)
@@ -209,39 +280,56 @@ _AGG_IN = "id UInt64, price Float64, qty Float64, first UInt64, last UInt64, t U
 def _load_trades(symbol: str, day: str, data: bytes) -> int:
     """A day of aggTrades summed per minute and price in ClickHouse (the CSV streamed, never parsed in Python):
     takers bought when the buyer is not the maker."""
-    c = _client()
+    c, m = _client(), market_of(symbol)
     c._request(
-        f"INSERT INTO {_t('footprint_1m')} SELECT {{s:String}}, toStartOfMinute(toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000))) AS m, "
+        f"INSERT INTO {_t('footprint_1m', m)} SELECT {{s:String}}, toStartOfMinute(toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000))) AS m, "
         f"price, sumIf(qty, lower(maker) NOT IN ('true', '1')), sumIf(qty, lower(maker) IN ('true', '1')) "
         f"FROM input('{_AGG_IN}') GROUP BY m, price FORMAT CSV",
         {"s": symbol}, body=vision.csv_chunks(data), timeout=600)
-    if not _st["foreign"].get("klines_1s"):   # a second pass: 1-second bars (open / close by trade id)
+    if not _foreign("klines_1s", m):   # a second pass: 1-second bars (open / close by trade id)
         c._request(
-            f"INSERT INTO {_t('klines_1s')} SELECT {{s:String}}, toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000)) AS sec, "
+            f"INSERT INTO {_t('klines_1s', m)} SELECT {{s:String}}, toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000)) AS sec, "
             f"argMin(price, id), max(price), min(price), argMax(price, id), sum(qty), sumIf(qty, lower(maker) NOT IN ('true', '1')), "
             f"toUInt32(sum(last - first + 1)) FROM input('{_AGG_IN}') GROUP BY sec FORMAT CSV",
             {"s": symbol}, body=vision.csv_chunks(data), timeout=600)
-    return int(c.query(f"SELECT count() AS n FROM {_t('footprint_1m')} FINAL WHERE symbol = {{s:String}} AND toDate(timestamp) = {{d:String}}",
+    return int(c.query(f"SELECT count() AS n FROM {_t('footprint_1m', m)} FINAL WHERE symbol = {{s:String}} AND toDate(timestamp) = {{d:String}}",
                        {"s": symbol, "d": day})[0]["n"])
+
+
+# BVOLIndex CSV: calc_time (ms), symbol, base_asset, quote_asset, index_value
+_BVOL_IN = "t UInt64, sym String, base String, quote String, v Float64"
+
+
+def _load_bvol(symbol: str, day: str, data: bytes) -> int:
+    """A day of the BVOL index (a value per second) as 1m bars, summed in ClickHouse (the CSV streamed)."""
+    _client()._request(
+        f"INSERT INTO {_t('backtest_1m_klines', 'options')} SELECT {{s:String}}, toStartOfMinute(toDateTime(intDiv(t, 1000))) AS m, "
+        f"argMin(v, t), max(v), min(v), argMax(v, t), 0 FROM input('{_BVOL_IN}') GROUP BY m FORMAT CSV",
+        {"s": symbol}, body=vision.csv_chunks(data), timeout=300)
+    return int(_client().query(f"SELECT count() AS n FROM {_t('backtest_1m_klines', 'options')} FINAL WHERE symbol = {{s:String}} "
+                               f"AND toDate(timestamp) = {{d:String}}", {"s": symbol, "d": day})[0]["n"])
 
 
 def _load_file(dataset: str, symbol: str, f: dict) -> None:
     data = vision.download(f["key"])
+    m = market_of(symbol)
     if dataset == "trades":
         n = _load_trades(symbol, f["start"], data)
+    elif dataset == "bvol":
+        n = _load_bvol(symbol, f["start"], data)
     else:
-        n = _insert(vision.parse(dataset, symbol, data))
+        n = _insert(vision.parse(dataset, symbol, data, contract_sizes().get(symbol, 0.0) if m == "cm" else 0.0), m)
     day0 = f["start"]
     end = (datetime.strptime(day0, "%Y-%m-%d") + (timedelta(days=1) if f["period"] == "daily" else timedelta(days=32))).strftime("%Y-%m-%d")
     if f["period"] == "monthly":
         end = end[:8] + "01"
-    if dataset == "klines":
+    if dataset in ("klines", "bvol"):
         _aggregate(symbol, day0 + " 00:00:00", end + " 00:00:00")
-    if dataset == "funding" and not _st["foreign"].get("funding_rates"):
+    if dataset == "funding" and not _foreign("funding_rates", m):
         # the mark price at the settlement: the minute's open (Vision's funding files carry none)
         _client().execute(
-            f"INSERT INTO {_t('funding_rates')} SELECT f.symbol, f.funding_time, f.funding_rate, k.open FROM "
-            f"{_t('funding_rates')} AS f FINAL INNER JOIN {_t('backtest_1m_klines')} AS k FINAL "
+            f"INSERT INTO {_t('funding_rates', m)} SELECT f.symbol, f.funding_time, f.funding_rate, k.open FROM "
+            f"{_t('funding_rates', m)} AS f FINAL INNER JOIN {_t('backtest_1m_klines', m)} AS k FINAL "
             f"ON k.symbol = f.symbol AND k.timestamp = f.funding_time WHERE f.symbol = {{s:String}} AND f.mark_price = 0",
             {"s": symbol})
     _client().insert(_t("collector_files"), [{"path": f["key"], "etag": f["etag"], "rows": n,
@@ -261,9 +349,11 @@ def _mark(s: dict, ds: str) -> str:
 
 
 def _pairs(s: dict, syms: list[str]) -> list[tuple]:
-    """(symbol, dataset) to backfill: the universe's datasets, and trades only for the trades list."""
-    out = [(x, d) for x in syms for d in s["datasets"] if d not in PER_SYMBOL]
-    out += [(x, d) for d in PER_SYMBOL if d in s["datasets"] for x in s["trades_symbols"]]
+    """(symbol, dataset) to backfill: the universe's datasets (the BVOL indexes: their own), and trades only for the
+    trades list (USDT-M or COIN-M contracts)."""
+    out = [(x, d) for x in syms if market_of(x) != "options" for d in s["datasets"] if d not in PER_SYMBOL]
+    out += [(x, "bvol") for x in syms if market_of(x) == "options"]
+    out += [(x, d) for d in PER_SYMBOL if d in s["datasets"] for x in s["trades_symbols"] if market_of(x) in _markets(s) and market_of(x) != "options"]
     return out
 
 
@@ -280,10 +370,10 @@ def _backfill(s: dict, syms: list[str]) -> None:
         start = s["start"] if full else max(s["start"], recent)
         if ds in PER_SYMBOL:   # their own window: the last trades_days days
             start = max(start, (now - timedelta(days=s["trades_days"])).strftime("%Y-%m-%d"))
-        if ds not in vision.PATHS or any(_st["foreign"].get(t) for t in schema.DATASETS[ds]):
+        if ds not in vision.PATHS or any(_foreign(t, market_of(sym)) for t in schema.DATASETS[ds]):
             continue
         try:
-            for f in vision.files(ds, sym, start, today):
+            for f in vision.files(ds, sym, start, today, market_of(sym)):
                 if done.get(f["key"]) != f["etag"]:
                     plan.append((ds, sym, f))
             _planned[(sym, ds)] = _mark(s, ds)
@@ -323,11 +413,14 @@ def _backfill(s: dict, syms: list[str]) -> None:
         t.start()
     for t in ts:
         t.join()
+    if plan:   # new symbols or days: the app's symbol list (first / last bar) again
+        from .. import market
+        market.invalidate_symbols()
 
 
 # ------------------------------------------------------------------ catch-up (REST): the hours Vision does not have yet
 def _last_minute(sym: str) -> int:
-    r = _client().query(f"SELECT toUnixTimestamp(max(timestamp)) AS t FROM {_t('backtest_1m_klines')} WHERE symbol = {{s:String}}",
+    r = _client().query(f"SELECT toUnixTimestamp(max(timestamp)) AS t FROM {_t('backtest_1m_klines', market_of(sym))} WHERE symbol = {{s:String}}",
                         {"s": sym})
     return int(r[0]["t"]) if r and r[0]["t"] else 0
 
@@ -350,30 +443,34 @@ def catch_up(s: dict, syms: list[str]) -> None:
     for i, sym in enumerate(syms):
         if _stop.is_set():
             return
+        m = market_of(sym)
+        prov = MARKETS[m]["provider"]
+        if not prov:   # the BVOL indexes: Vision's daily files only
+            continue
         _st["catchup"] = f"{sym} ({i + 1}/{len(syms)})"
         try:
-            if "klines" in s["datasets"] and not _st["foreign"].get("backtest_1m_klines"):
+            if "klines" in s["datasets"] and not _foreign("backtest_1m_klines", m):
                 last = _last_minute(sym)
                 start = max(last + 60, now - 36 * 3600) if last else now - 36 * 3600
                 first = start
                 while start < now - 60 and not _stop.is_set():
-                    rows = _rest(f"/klines?symbol={sym}&interval=1m&startTime={start * 1000}&endTime={(now - 1) * 1000}&limit=1000")
+                    rows = _rest(f"/klines?symbol={sym}&interval=1m&startTime={start * 1000}&endTime={(now - 1) * 1000}&limit=1000", prov)
                     rows = [r for r in rows if int(r[6]) < time.time() * 1000]   # closed bars only
                     if not rows:
                         break
-                    _insert(_kline_rows(sym, rows))
+                    _insert(_kline_rows(sym, rows), m)
                     start = int(rows[-1][0]) // 1000 + 60
                 if start > first:
                     _aggregate(sym, datetime.fromtimestamp(first, timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                                datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
-            if "funding" in s["datasets"] and not _st["foreign"].get("funding_rates"):
-                r = _client().query(f"SELECT toUnixTimestamp(max(funding_time)) AS t FROM {_t('funding_rates')} WHERE symbol = {{s:String}}", {"s": sym})
+            if "funding" in s["datasets"] and not _foreign("funding_rates", m) and (m == "um" or sym.endswith("_PERP")):
+                r = _client().query(f"SELECT toUnixTimestamp(max(funding_time)) AS t FROM {_t('funding_rates', m)} WHERE symbol = {{s:String}}", {"s": sym})
                 since = int(datetime.strptime(s["start"], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
                 last = int(r[0]["t"]) if r and r[0]["t"] else since - 1
-                rows = _rest(f"/fundingRate?symbol={sym}&startTime={(last + 1) * 1000}&limit=1000")
+                rows = _rest(f"/fundingRate?symbol={sym}&startTime={(last + 1) * 1000}&limit=1000", prov)
                 _insert({"funding_rates": [{
                     "symbol": sym, "funding_time": datetime.fromtimestamp(int(x["fundingTime"]) // 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:00"),
-                    "funding_rate": float(x["fundingRate"]), "mark_price": float(x.get("markPrice") or 0)} for x in rows]})
+                    "funding_rate": float(x["fundingRate"]), "mark_price": float(x.get("markPrice") or 0)} for x in rows]}, m)
         except live.LiveError as e:
             _err(f"catch-up {sym}: {e}")
     _st["catchup"] = ""
@@ -392,9 +489,9 @@ def _flush_liqs(force: bool = False) -> None:
         for k in done:
             _liq.pop(k)
     if done:
-        _insert({"liquidations_1m": [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                                      "long_usd": v[0], "long_count": v[1], "short_usd": v[2], "short_count": v[3]}
-                                     for k, v in done.items()]})
+        _insert_by_market("liquidations_1m", [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                                               "long_usd": v[0], "long_count": v[1], "short_usd": v[2], "short_count": v[3]}
+                                              for k, v in done.items()])
 
 
 _fp: dict = {}   # (symbol, minute) -> {price: [buy, sell]} from the aggTrade streams
@@ -412,23 +509,23 @@ def _flush_fp(force: bool = False) -> None:
         for k in secs:
             _sec.pop(k)
     if secs:
-        _insert({"klines_1s": [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                                "open": v[0], "high": v[1], "low": v[2], "close": v[3], "volume": v[4], "taker_buy_volume": v[5],
-                                "trades": v[6]} for k, v in secs.items()]})
+        _insert_by_market("klines_1s", [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                                         "open": v[0], "high": v[1], "low": v[2], "close": v[3], "volume": v[4], "taker_buy_volume": v[5],
+                                         "trades": v[6]} for k, v in secs.items()])
     if done:
-        _insert({"footprint_1m": [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                                   "price": p, "buy": bs[0], "sell": bs[1]} for k, lv in done.items() for p, bs in lv.items()]})
+        _insert_by_market("footprint_1m", [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                                            "price": p, "buy": bs[0], "sell": bs[1]} for k, lv in done.items() for p, bs in lv.items()])
 
 
 _gen = {"n": 0, "key": ""}   # the streams' generation: a new universe starts new streams, the old ones end
 
 
-def _stream(streams: list[str], syms: set, idx: int, gap, gen: int) -> None:
+def _stream(streams: list[str], syms: set, idx: int, gap, gen: int, url: str = STREAM) -> None:
     delay = 1
     alive = lambda: not _stop.is_set() and _gen["n"] == gen   # noqa: E731
     while alive():
         try:
-            ws = WebSocket(f"{STREAM}?streams={'/'.join(streams)}", timeout=90)
+            ws = WebSocket(f"{url}?streams={'/'.join(streams)}", timeout=90)
         except Exception as e:   # noqa: BLE001
             _err(f"stream {idx}: {e}")
             if _stop.wait(min(60, delay)):
@@ -446,7 +543,7 @@ def _stream(streams: list[str], syms: set, idx: int, gap, gen: int) -> None:
                 d = m.get("data") or {}
                 if d.get("e") == "kline" and d["k"].get("x"):
                     k = d["k"]
-                    _insert(_kline_rows(k["s"], [[k["t"], k["o"], k["h"], k["l"], k["c"], k["v"], k["T"], k["q"], k["n"], k["V"], k["Q"]]]))
+                    _insert(_kline_rows(k["s"], [[k["t"], k["o"], k["h"], k["l"], k["c"], k["v"], k["T"], k["q"], k["n"], k["V"], k["Q"]]]), market_of(k["s"]))
                     L["bars"] += 1
                 elif d.get("e") == "aggTrade":
                     key = (d["s"], int(d["T"]) // 60000 * 60)
@@ -466,7 +563,9 @@ def _stream(streams: list[str], syms: set, idx: int, gap, gen: int) -> None:
                 elif d.get("e") == "forceOrder":
                     o = d["o"]
                     if o["s"] in syms:
-                        usd = float(o.get("ap") or o["p"]) * float(o.get("z") or o["q"])
+                        qty = float(o.get("z") or o["q"])
+                        # COIN-M: contracts of a fixed USD size
+                        usd = qty * contract_sizes().get(o["s"], 0.0) if market_of(o["s"]) == "cm" else float(o.get("ap") or o["p"]) * qty
                         key = (o["s"], int(o["T"]) // 60000 * 60)
                         with _liq_lock:
                             v = _liq.setdefault(key, [0.0, 0, 0.0, 0])
@@ -489,62 +588,85 @@ def _stream(streams: list[str], syms: set, idx: int, gap, gen: int) -> None:
 
 
 def _start_live(s: dict, syms: list[str], gap) -> None:
-    key = json.dumps([sorted(syms), sorted(s["datasets"]), s["trades_symbols"]])
+    key = json.dumps([sorted(syms), sorted(s["datasets"]), s["trades_symbols"], _markets(s)])
     if _gen["key"] == key and any(n.startswith("collector-ws") and t.is_alive() for n, t in _threads.items()):
         return
     _gen["n"] += 1
     _gen["key"] = key
     for n in [n for n in _threads if n.startswith("collector-ws")]:
         _threads.pop(n)   # they end at their next message (the generation changed)
-    streams = []
-    if "klines" in s["datasets"]:
-        streams += [f"{x.lower()}@kline_1m" for x in syms]
-    if "liquidations" in s["datasets"] and not _st["foreign"].get("liquidations_1m"):
-        streams.append("!forceOrder@arr")
-    if "trades" in s["datasets"] and not _st["foreign"].get("footprint_1m"):
-        streams += [f"{x.lower()}@aggTrade" for x in s["trades_symbols"]]
-    _st["live"]["streams"] = len(streams)
-    for i in range(0, len(streams), MAX_STREAMS):
-        t = threading.Thread(target=_stream, args=(streams[i:i + MAX_STREAMS], set(syms), i // MAX_STREAMS, gap, _gen["n"]),
-                             daemon=True, name=f"collector-ws-{_gen['n']}-{i // MAX_STREAMS}")
-        t.start()
-        _threads[t.name] = t
-        time.sleep(1)   # connections opened slowly (the per-IP connection limit)
+    _st["live"]["streams"] = 0
+    idx = 0
+    for m in _markets(s):
+        if not MARKETS[m]["stream"]:
+            continue   # the BVOL indexes: no stream
+        ms = [x for x in syms if market_of(x) == m]
+        streams = []
+        if "klines" in s["datasets"]:
+            streams += [f"{x.lower()}@kline_1m" for x in ms]
+        if "liquidations" in s["datasets"] and not _foreign("liquidations_1m", m) and ms:
+            streams.append("!forceOrder@arr")
+        if "trades" in s["datasets"] and not _foreign("footprint_1m", m):
+            streams += [f"{x.lower()}@aggTrade" for x in s["trades_symbols"] if market_of(x) == m]
+        _st["live"]["streams"] += len(streams)
+        for i in range(0, len(streams), MAX_STREAMS):
+            t = threading.Thread(target=_stream, args=(streams[i:i + MAX_STREAMS], set(syms), idx, gap, _gen["n"], MARKETS[m]["stream"]),
+                                 daemon=True, name=f"collector-ws-{_gen['n']}-{idx}")
+            idx += 1
+            t.start()
+            _threads[t.name] = t
+            time.sleep(1)   # connections opened slowly (the per-IP connection limit)
 
 
 # ------------------------------------------------------------------ the data source in the app
 def _register(s: dict) -> None:
+    """A data source per market on its database (BINANCE, BINANCECM, BVOL), unless one with that prefix exists."""
     from .. import datasources
-    if not s["register_source"] or _st["foreign"].get("backtest_1m_klines"):
+    if not s["register_source"]:
         return
-    mine = next((x for x in datasources.sources(enabled_only=False) if x.cfg.get("name") == SOURCE_NAME), None)
-    other = next((x for x in datasources.sources(enabled_only=False) if x.cfg.get("prefix") == "BINANCE" and x is not mine), None)
-    if other:
-        _st["source"] = "not registered: a BINANCE data source exists (point it at the collector's database to use it)"
-        return
-    cfg = {"name": SOURCE_NAME, "prefix": "BINANCE", "url": config.CH_URL, "user": config.CH_USER,
-           "password": config.CH_PASSWORD, "database": s["database"],
-           "tables": {"1m": "backtest_1m_klines", "1h": "backtest_1h_klines", "4h": "backtest_4h_klines", "1D": "backtest_1d_klines"},
-           "columns": dict(datasources.DEFAULT_COLUMNS), "live": PROVIDER, "enabled": True, "recent": "", "flow": {}}
-    if mine:
-        cfg["id"] = mine.cfg.get("id")
-    try:
-        datasources.save(cfg)
-        _st["source"] = "registered as BINANCE"
-    except ValueError as e:
-        _st["source"] = f"not registered: {e}"
+    notes = []
+    for m in _markets(s):
+        M = MARKETS[m]
+        if _foreign("backtest_1m_klines", m):
+            continue
+        mine = next((x for x in datasources.sources(enabled_only=False) if x.cfg.get("name") == M["name"]), None)
+        other = next((x for x in datasources.sources(enabled_only=False) if x.cfg.get("prefix") == M["prefix"] and x is not mine), None)
+        if other:
+            notes.append(f"not registered: a {M['prefix']} data source exists (point it at the collector's database to use it)")
+            continue
+        cfg = {"name": M["name"], "prefix": M["prefix"], "url": config.CH_URL, "user": config.CH_USER,
+               "password": config.CH_PASSWORD, "database": _db(m),
+               "tables": {"1m": "backtest_1m_klines", "1h": "backtest_1h_klines", "4h": "backtest_4h_klines", "1D": "backtest_1d_klines"},
+               "columns": dict(datasources.DEFAULT_COLUMNS), "live": M["provider"] or "", "enabled": True, "recent": "",
+               # the BVOL indexes have no order flow tables
+               "flow": {k: "" for k in datasources.FLOW_TABLES} if m == "options" else {}}
+        if mine:
+            cfg["id"] = mine.cfg.get("id")
+        try:
+            datasources.save(cfg)
+            notes.append(f"registered as {M['prefix']}")
+            if not mine:   # a new source: its symbols now, not when the symbol list expires
+                from .. import market
+                market.invalidate_symbols()
+        except ValueError as e:
+            notes.append(f"{M['prefix']} not registered: {e}")
+    _st["source"] = "; ".join(notes)
 
 
 # ------------------------------------------------------------------ the run
 def _retention(s: dict) -> None:
     """The trades table keeps the days from trades_days ago on (a ClickHouse TTL: whole daily partitions dropped)."""
-    if _st.get("ttl") == (s["database"], s["trades_days"]):
+    key = (s["database"], s["trades_days"], tuple(_markets(s)))
+    if _st.get("ttl") == key:
         return
     # whole days, as the backfill loads them (from the day trades_days ago): a day goes after its last one
-    for t in schema.DATASETS["trades"] + schema.DATASETS["book"]:
-        if not _st["foreign"].get(t):
-            _client().execute(f"ALTER TABLE {_t(t)} MODIFY TTL toStartOfDay(timestamp) + INTERVAL {int(s['trades_days']) + 1} DAY")
-    _st["ttl"] = (s["database"], s["trades_days"])
+    for m in _markets(s):
+        if m == "options":
+            continue
+        for t in schema.DATASETS["trades"] + schema.DATASETS["book"]:
+            if not _foreign(t, m):
+                _client().execute(f"ALTER TABLE {_t(t, m)} MODIFY TTL toStartOfDay(timestamp) + INTERVAL {int(s['trades_days']) + 1} DAY")
+    _st["ttl"] = key
 
 
 def _run() -> None:
@@ -562,6 +684,9 @@ def _run() -> None:
             else:
                 _st.update(error="", started_at=_st["started_at"] or int(time.time()))
                 _st["foreign"] = {t: why for t, why in schema.ensure(_client(), s["database"]).items() if why}
+                for m in _markets(s):   # the other markets' databases
+                    if m != "um":
+                        _st["foreign"].update({f"{m}:{t}": why for t, why in schema.ensure(_client(), _db(m)).items() if why})
                 for why in _st["foreign"].values():
                     _err(why)
                 _retention(s)
@@ -593,7 +718,9 @@ def _run() -> None:
                         catch_up(s, syms)
                     if _ % 12 == 0:
                         now = datetime.now(timezone.utc)
-                        _aggregate(None, (now - timedelta(hours=26)).strftime("%Y-%m-%d %H:00:00"), now.strftime("%Y-%m-%d %H:%M:%S"))
+                        for m in _markets(s):
+                            if m != "options":   # the BVOL indexes change only with Vision's files
+                                _aggregate(None, (now - timedelta(hours=26)).strftime("%Y-%m-%d %H:00:00"), now.strftime("%Y-%m-%d %H:%M:%S"), m)
                 _wake.clear()
                 continue
         except Exception as e:   # noqa: BLE001
@@ -635,19 +762,21 @@ def overview() -> list[dict]:
     if _ov_cache["v"] is not None and time.time() - _ov_cache["at"] < 20:
         return _ov_cache["v"]
     out = []
-    db = _db()
     try:
-        parts = {r["table"]: r for r in _client().query(
-            "SELECT table, sum(rows) AS rows, sum(bytes_on_disk) AS bytes FROM system.parts WHERE active AND database = {d:String} GROUP BY table",
-            {"d": db})}
-        for t in schema.TABLES:
-            if t == "collector_files" or t not in parts:
-                continue
-            tc = "funding_time" if t == "funding_rates" else "timestamp"
-            r = _client().query(f"SELECT uniqExact(symbol) AS symbols, toUnixTimestamp(min({tc})) AS first, toUnixTimestamp(max({tc})) AS last FROM {_t(t)}")[0]
-            out.append({"table": t, "rows": int(parts[t]["rows"]), "bytes": int(parts[t]["bytes"]), "symbols": int(r["symbols"]),
-                        "first": int(r["first"] or 0), "last": int(r["last"] or 0),
-                        "lag": int(time.time()) - int(r["last"]) if r["last"] else None, "ours": not _st["foreign"].get(t)})
+        for m in _markets(settings()):
+            db = _db(m)
+            parts = {r["table"]: r for r in _client().query(
+                "SELECT table, sum(rows) AS rows, sum(bytes_on_disk) AS bytes FROM system.parts WHERE active AND database = {d:String} GROUP BY table",
+                {"d": db})}
+            for t in schema.TABLES:
+                if t == "collector_files" or t not in parts:
+                    continue
+                tc = "funding_time" if t == "funding_rates" else "timestamp"
+                r = _client().query(f"SELECT uniqExact(symbol) AS symbols, toUnixTimestamp(min({tc})) AS first, toUnixTimestamp(max({tc})) AS last FROM {_t(t, m)}")[0]
+                # the table name as the dashboard shows it: the other markets' with their market
+                out.append({"table": t if m == "um" else f"{m}:{t}", "market": m, "rows": int(parts[t]["rows"]), "bytes": int(parts[t]["bytes"]),
+                            "symbols": int(r["symbols"]), "first": int(r["first"] or 0), "last": int(r["last"] or 0),
+                            "lag": int(time.time()) - int(r["last"]) if r["last"] else None, "ours": not _foreign(t, m)})
     except ch.CHError as e:
         out = [{"error": str(e)[:200]}]
     _ov_cache.update(at=time.time(), v=out)
@@ -657,7 +786,7 @@ def overview() -> list[dict]:
 def coverage(symbol: str, days: int = 90) -> dict:
     """1m bars per day of a symbol (1440 = complete) and the gap days."""
     rows = _client().query(
-        f"SELECT toString(toDate(timestamp)) AS day, count() AS n FROM {_t('backtest_1m_klines')} FINAL "
+        f"SELECT toString(toDate(timestamp)) AS day, count() AS n FROM {_t('backtest_1m_klines', market_of(symbol))} FINAL "
         f"WHERE symbol = {{s:String}} AND timestamp >= now() - INTERVAL {int(days)} DAY GROUP BY day ORDER BY day",
         {"s": symbol})
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -699,13 +828,20 @@ def refetch(symbol: str, start: str, end: str) -> int:
 
 
 def drop_data() -> list[str]:
-    """Drops the collector's own tables of its database (another ingestion's tables are never touched)."""
-    db = _db()
+    """Drops the collector's own tables of its databases (every market's; another ingestion's tables are never
+    touched) and the data sources it registered on them."""
+    from .. import datasources
     gone = []
-    for r in _client().query("SELECT name, comment FROM system.tables WHERE database = {d:String}", {"d": db}):
-        if r["comment"] == schema.MARK:
-            _client().execute(f"DROP TABLE IF EXISTS {schema.q(db)}.{schema.q(r['name'])}")
-            gone.append(r["name"])
+    for m in MARKETS:
+        db = _db(m)
+        for r in _client().query("SELECT name, comment FROM system.tables WHERE database = {d:String}", {"d": db}):
+            if r["comment"] == schema.MARK:
+                _client().execute(f"DROP TABLE IF EXISTS {schema.q(db)}.{schema.q(r['name'])}")
+                gone.append(r["name"] if m == "um" else f"{m}:{r['name']}")
+        if m != "um":   # the USDT-M source stays (the main database is the engine's market data too)
+            for x in datasources.sources(enabled_only=False):
+                if x.cfg.get("name") == MARKETS[m]["name"] and x.cfg.get("database") == db:
+                    datasources.delete(x.cfg["id"])
     _ov_cache["v"] = None
     _st.pop("ttl", None)   # made again with the tables
     _planned.clear()

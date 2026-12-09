@@ -6,8 +6,9 @@ It also runs what needs that history around the clock:
 
 - **Market data**: bars, order flow and derivatives history (taker volume, open interest, long / short ratios,
   funding, liquidations) from your ClickHouse, with your own data sources if you have them.
-- **Collector**: downloads Binance USDT-M futures history into your ClickHouse. It uses Binance Vision's public
-  archive, the REST API and the live streams, and stays within a share of your IP address's API limits.
+- **Collector**: downloads Binance USDT-M futures history into your ClickHouse, and optionally COIN-M futures and the
+  options BVOL volatility index. It uses Binance Vision's public archive, the REST API and the live streams, and stays
+  within a share of your IP address's API limits.
 - **Screener and strategy tester**: screens, backtests and parameter optimisation on the full history. They run in
   the backtester (numpy / numba / TA-Lib).
 - **Server-side alerts, 24/7**: price, drawing, indicator (including your own ChartScript indicators), watchlist,
@@ -102,6 +103,13 @@ Your own data sources can point at other tables and columns (admin → Data sour
 | `footprint_1m` | per minute and price: takers' volume bought / sold (the collector's trades, for its trades symbols): footprint on history |
 
 `live_1m_klines`, when it exists, gives the screener today's bars.
+
+The other markets have the same tables in their own databases, each with its own data source:
+
+| Market | Database | Data source | Notes |
+|---|---|---|---|
+| COIN-M futures | `<CH_MARKET_DB>_cm` | `BINANCECM` (live: Binance COIN-M) | volume in contracts (100 USD for BTC, 10 USD for the others); `oi_usd` = contracts × size |
+| Options | `<CH_MARKET_DB>_options` | `BVOL` (no live) | the BVOL index (BTCBVOLUSDT, ETHBVOLUSDT) as 1m bars of its per-second values, no volume; Vision only, a day behind |
 
 ## Development
 

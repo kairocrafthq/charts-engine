@@ -75,3 +75,43 @@ class TradesCsv(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Markets(unittest.TestCase):
+    """Phase 4: COIN-M and options next to USDT-M (a symbol's market from its name; their Vision folders)."""
+
+    def test_market_of(self):
+        from engine.collector import core
+        self.assertEqual([core.market_of(x) for x in ("BTCUSDT", "1000PEPEUSDT", "BTCUSD_PERP", "ETHUSD_251226", "BTCBVOLUSDT")],
+                         ["um", "um", "cm", "cm", "options"])
+
+    def test_pairs_per_market(self):
+        from engine.collector import core
+        s = {**core.DEFAULTS, "datasets": ["klines", "funding", "trades"], "trades_symbols": ["BTCUSDT", "BTCUSD_PERP"],
+             "markets": ["um", "cm", "options"]}
+        p = core._pairs(s, ["BTCUSDT", "DOGEUSD_PERP", "BTCBVOLUSDT"])
+        self.assertIn(("DOGEUSD_PERP", "klines"), p)
+        self.assertIn(("BTCBVOLUSDT", "bvol"), p)
+        self.assertNotIn(("BTCBVOLUSDT", "klines"), p)                  # the index: its own dataset only
+        self.assertIn(("BTCUSD_PERP", "trades"), p)
+        p2 = core._pairs({**s, "markets": ["um"]}, ["BTCUSDT"])
+        self.assertNotIn(("BTCUSD_PERP", "trades"), p2)                 # COIN-M off: not its trades either
+
+    def test_folders(self):
+        seen = []
+        orig = vision.listing
+        vision.listing = lambda prefix: seen.append(prefix) or []
+        try:
+            vision.files("klines", "DOGEUSD_PERP", "2026-12-01", "2026-12-03", "cm")
+            vision.files("bvol", "BTCBVOLUSDT", "2026-12-01", "2026-12-03", "options")
+        finally:
+            vision.listing = orig
+        self.assertTrue(any(x.startswith("data/futures/cm/monthly/klines/DOGEUSD_PERP/1m/") for x in seen))
+        self.assertTrue(any(x.startswith("data/option/daily/BVOLIndex/BTCBVOLUSDT/") for x in seen))
+
+    def test_coinm_open_interest_in_usd(self):
+        head = "create_time,symbol,sum_open_interest,sum_open_interest_value,count_toptrader_long_short_ratio,sum_toptrader_long_short_ratio,count_long_short_ratio,sum_taker_long_short_vol_ratio\n"
+        row = "2026-12-07 00:00:00,DOGEUSD_PERP,2444449.00000000,498754973.88138423,7.15,2.17,1.22,\n"
+        m = vision.parse("metrics", "DOGEUSD_PERP", z(head + row), contract=10.0)["futures_metrics_5m"][0]
+        self.assertEqual(m["oi"], 2444449.0)
+        self.assertEqual(m["oi_usd"], 24444490.0)     # contracts × 10 USD (the file's value is in DOGE)

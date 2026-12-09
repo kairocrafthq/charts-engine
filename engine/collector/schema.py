@@ -44,6 +44,8 @@ DATASETS = {
     "liquidations": ["liquidations_1m"],
     "trades": ["footprint_1m", "klines_1s"],
     "book": ["book_depth"],   # the same symbols and days as trades   # only for the symbols of the trades list (large)
+    # options market: the BVOL volatility index as 1m bars (OHLC of its per-second values, no volume)
+    "bvol": ["backtest_1m_klines", "backtest_1h_klines", "backtest_4h_klines", "backtest_1d_klines"],
 }
 AGG = {"backtest_1h_klines": 3600, "backtest_4h_klines": 14400, "backtest_1d_klines": 86400}
 

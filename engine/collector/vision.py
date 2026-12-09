@@ -16,16 +16,21 @@ FILE_URL = "https://data.binance.vision/"
 NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 UA = {"User-Agent": "kairocraft-collector"}
 
-# dataset -> (path in the bucket, with {period} monthly / daily and {symbol}; the file name's middle part)
+# dataset -> (path in the bucket, with {market} (MARKETS), {period} monthly / daily and {symbol}; the file name's middle part)
 PATHS = {
-    "klines": ("data/futures/um/{period}/klines/{symbol}/1m/", "1m"),
-    "funding": ("data/futures/um/{period}/fundingRate/{symbol}/", "fundingRate"),
-    "metrics": ("data/futures/um/{period}/metrics/{symbol}/", "metrics"),
-    "trades": ("data/futures/um/{period}/aggTrades/{symbol}/", "aggTrades"),
-    "book": ("data/futures/um/{period}/bookDepth/{symbol}/", "bookDepth"),
+    "klines": ("data/{market}/{period}/klines/{symbol}/1m/", "1m"),
+    "funding": ("data/{market}/{period}/fundingRate/{symbol}/", "fundingRate"),
+    "metrics": ("data/{market}/{period}/metrics/{symbol}/", "metrics"),
+    "trades": ("data/{market}/{period}/aggTrades/{symbol}/", "aggTrades"),
+    "book": ("data/{market}/{period}/bookDepth/{symbol}/", "bookDepth"),
+    # options: the BVOL volatility index (BTCBVOLUSDT, ETHBVOLUSDT), a value per second (EOHSummary ended 2023-10)
+    "bvol": ("data/{market}/{period}/BVOLIndex/{symbol}/", "BVOLIndex"),
 }
 # aggTrades: daily files only (a month of a large symbol is gigabytes unzipped)
-PERIODS = {"klines": ("monthly", "daily"), "funding": ("monthly",), "metrics": ("daily",), "trades": ("daily",), "book": ("daily",)}
+PERIODS = {"klines": ("monthly", "daily"), "funding": ("monthly",), "metrics": ("daily",), "trades": ("daily",), "book": ("daily",),
+           "bvol": ("daily",)}
+# collector market -> its folder in the bucket
+MARKETS = {"um": "futures/um", "cm": "futures/cm", "options": "option"}
 
 
 class VisionError(Exception):
@@ -63,10 +68,11 @@ def _months(start: str, end: str) -> list[str]:
     return out
 
 
-def files(dataset: str, symbol: str, start: str, today: str) -> list[dict]:
+def files(dataset: str, symbol: str, start: str, today: str, market: str = "um") -> list[dict]:
     """The dataset's zip files of a symbol from `start` (YYYY-MM-DD) to before `today`: monthly files where a month
     is published, daily files for the other days. [{key, size, etag, period, start}] (start: the first day)."""
     base, mid = PATHS[dataset]
+    base = base.replace("{market}", MARKETS[market])
     name = re.compile(rf"{re.escape(symbol)}-{re.escape(mid)}-(\d{{4}}-\d{{2}}(?:-\d{{2}})?)\.zip$")
 
     def found(period: str, prefix: str) -> list[dict]:
@@ -138,8 +144,9 @@ def _ts(v: str) -> str:
     return datetime.fromtimestamp(n // 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def parse(dataset: str, symbol: str, data: bytes) -> dict:
-    """table -> rows of one file."""
+def parse(dataset: str, symbol: str, data: bytes, contract: float = 0.0) -> dict:
+    """table -> rows of one file. contract: a COIN-M contract's size in USD (their open interest is in contracts and
+    its value in coins: the USD value is contracts × size)."""
     if dataset == "klines":
         k, f = [], []
         for r in _rows(data):
@@ -159,7 +166,7 @@ def parse(dataset: str, symbol: str, data: bytes) -> dict:
         out = []
         for r in _rows(data):
             g = lambda i: float(r[i]) if i < len(r) and r[i] not in ("", None) else 0.0   # noqa: E731
-            out.append({"symbol": symbol, "timestamp": _ts(r[0]), "oi": g(2), "oi_usd": g(3), "top_account_lsr": g(4),
+            out.append({"symbol": symbol, "timestamp": _ts(r[0]), "oi": g(2), "oi_usd": g(2) * contract if contract else g(3), "top_account_lsr": g(4),
                         "top_position_lsr": g(5), "global_lsr": g(6), "taker_buy_sell_ratio": g(7)})
         return {"futures_metrics_5m": out}
     if dataset == "book":   # timestamp (text), percentage, depth, notional
