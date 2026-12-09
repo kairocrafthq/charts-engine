@@ -24,6 +24,10 @@ TABLES = {
     # list: footprint on history at any timeframe / step; kept `trades_days` (a TTL, set by the collector)
     "footprint_1m": "(symbol LowCardinality(String), timestamp DateTime, price Float64, buy Float64, sell Float64) "
                     "ENGINE = ReplacingMergeTree PARTITION BY toYYYYMMDD(timestamp) ORDER BY (symbol, timestamp, price)",
+    # 1-second bars from the same aggTrades (the trades symbols; futures have no 1s klines on Vision), kept as long
+    "klines_1s": "(symbol LowCardinality(String), timestamp DateTime, open Float64, high Float64, low Float64, close Float64, "
+                 "volume Float64, taker_buy_volume Float64, trades UInt32) "
+                 "ENGINE = ReplacingMergeTree PARTITION BY toYYYYMMDD(timestamp) ORDER BY (symbol, timestamp)",
     # every Vision file loaded (its ETag: a re-published file is loaded again)
     "collector_files": "(path String, etag String, rows UInt64, loaded_at DateTime) "
                        "ENGINE = ReplacingMergeTree(loaded_at) ORDER BY path",
@@ -34,7 +38,7 @@ DATASETS = {
     "funding": ["funding_rates"],
     "metrics": ["futures_metrics_5m"],
     "liquidations": ["liquidations_1m"],
-    "trades": ["footprint_1m"],   # only for the symbols of the trades list (large)
+    "trades": ["footprint_1m", "klines_1s"],   # only for the symbols of the trades list (large)
 }
 AGG = {"backtest_1h_klines": 3600, "backtest_4h_klines": 14400, "backtest_1d_klines": 86400}
 

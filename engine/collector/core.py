@@ -214,6 +214,12 @@ def _load_trades(symbol: str, day: str, data: bytes) -> int:
         f"price, sumIf(qty, lower(maker) NOT IN ('true', '1')), sumIf(qty, lower(maker) IN ('true', '1')) "
         f"FROM input('{_AGG_IN}') GROUP BY m, price FORMAT CSV",
         {"s": symbol}, body=vision.csv_chunks(data), timeout=600)
+    if not _st["foreign"].get("klines_1s"):   # a second pass: 1-second bars (open / close by trade id)
+        c._request(
+            f"INSERT INTO {_t('klines_1s')} SELECT {{s:String}}, toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000)) AS sec, "
+            f"argMin(price, id), max(price), min(price), argMax(price, id), sum(qty), sumIf(qty, lower(maker) NOT IN ('true', '1')), "
+            f"toUInt32(sum(last - first + 1)) FROM input('{_AGG_IN}') GROUP BY sec FORMAT CSV",
+            {"s": symbol}, body=vision.csv_chunks(data), timeout=600)
     return int(c.query(f"SELECT count() AS n FROM {_t('footprint_1m')} FINAL WHERE symbol = {{s:String}} AND toDate(timestamp) = {{d:String}}",
                        {"s": symbol, "d": day})[0]["n"])
 
@@ -392,6 +398,7 @@ def _flush_liqs(force: bool = False) -> None:
 
 
 _fp: dict = {}   # (symbol, minute) -> {price: [buy, sell]} from the aggTrade streams
+_sec: dict = {}  # (symbol, second) -> [open, high, low, close, volume, taker buy, trades]
 _fp_lock = threading.Lock()
 
 
@@ -401,6 +408,13 @@ def _flush_fp(force: bool = False) -> None:
         done = {k: v for k, v in _fp.items() if force or k[1] < cur}
         for k in done:
             _fp.pop(k)
+        secs = {k: v for k, v in _sec.items() if force or k[1] < cur}
+        for k in secs:
+            _sec.pop(k)
+    if secs:
+        _insert({"klines_1s": [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                                "open": v[0], "high": v[1], "low": v[2], "close": v[3], "volume": v[4], "taker_buy_volume": v[5],
+                                "trades": v[6]} for k, v in secs.items()]})
     if done:
         _insert({"footprint_1m": [{"symbol": k[0], "timestamp": datetime.fromtimestamp(k[1], timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                                    "price": p, "buy": bs[0], "sell": bs[1]} for k, lv in done.items() for p, bs in lv.items()]})
@@ -436,9 +450,18 @@ def _stream(streams: list[str], syms: set, idx: int, gap, gen: int) -> None:
                     L["bars"] += 1
                 elif d.get("e") == "aggTrade":
                     key = (d["s"], int(d["T"]) // 60000 * 60)
+                    p, qty = float(d["p"]), float(d["q"])
                     with _fp_lock:
-                        c = _fp.setdefault(key, {}).setdefault(float(d["p"]), [0.0, 0.0])
-                        c[1 if d.get("m") else 0] += float(d["q"])
+                        c = _fp.setdefault(key, {}).setdefault(p, [0.0, 0.0])
+                        c[1 if d.get("m") else 0] += qty
+                        b = _sec.get((d["s"], int(d["T"]) // 1000))
+                        if b is None:
+                            _sec[(d["s"], int(d["T"]) // 1000)] = [p, p, p, p, qty, 0.0 if d.get("m") else qty, int(d["l"]) - int(d["f"]) + 1]
+                        else:
+                            b[1], b[2], b[3] = max(b[1], p), min(b[2], p), p
+                            b[4] += qty
+                            b[5] += 0.0 if d.get("m") else qty
+                            b[6] += int(d["l"]) - int(d["f"]) + 1
                     L["trades"] = L.get("trades", 0) + 1
                 elif d.get("e") == "forceOrder":
                     o = d["o"]
@@ -518,7 +541,9 @@ def _retention(s: dict) -> None:
     if _st["foreign"].get("footprint_1m") or _st.get("ttl") == (s["database"], s["trades_days"]):
         return
     # whole days, as the backfill loads them (from the day trades_days ago): a day goes after its last one
-    _client().execute(f"ALTER TABLE {_t('footprint_1m')} MODIFY TTL toStartOfDay(timestamp) + INTERVAL {int(s['trades_days']) + 1} DAY")
+    for t in schema.DATASETS["trades"]:
+        if not _st["foreign"].get(t):
+            _client().execute(f"ALTER TABLE {_t(t)} MODIFY TTL toStartOfDay(timestamp) + INTERVAL {int(s['trades_days']) + 1} DAY")
     _st["ttl"] = (s["database"], s["trades_days"])
 
 

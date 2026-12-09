@@ -5,7 +5,7 @@ import { el, toast } from './datasources.js';
 
 export function collectorPanel(body, api) {
   body.dataset.testid = 'collector';
-  const DS = [['klines', '1m klines with taker volume (+ 1h, 4h, 1D)'], ['funding', 'Funding rates'], ['metrics', 'Open interest and long / short ratios (5m)'], ['liquidations', 'Liquidations (live only)'], ['trades', 'Trades: footprint on history (aggTrades of the symbols below)']];
+  const DS = [['klines', '1m klines with taker volume (+ 1h, 4h, 1D)'], ['funding', 'Funding rates'], ['metrics', 'Open interest and long / short ratios (5m)'], ['liquidations', 'Liquidations (live only)'], ['trades', 'Trades: footprint on history and 1-second bars (aggTrades of the symbols below)']];
   const fmtT = (s) => s ? new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ') : '–';
   const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`;
   const ago = (s) => s == null ? '–' : s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
