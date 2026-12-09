@@ -702,7 +702,7 @@ def _run_watchlist_alerts(lst: list[dict]) -> int:
             continue
         sec = market.TIMEFRAMES[tf]
         state, fires, gone = dict(sp.get("state") or {}), [], False
-        for sym in wl["symbols"][:WATCHLIST_MAX]:
+        for sym in [x for x in wl["symbols"] if not x.startswith("###")][:WATCHLIST_MAX]:   # not the section headers
             last_bar, last_fired = (state.get(sym) or [a["last_bar"], -1])[:2]
             need = int((time.time() - last_bar) / sec) + 2 if last_bar else 2
             try:
