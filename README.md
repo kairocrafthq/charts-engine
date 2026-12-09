@@ -324,9 +324,8 @@ What the findings are:
   `CLOUD_URL` / `CH_URL`), parsing the XML file list of Binance Vision (Python's parser guards against entity
   expansion) and listening on all interfaces inside the container (published on `127.0.0.1` only).
 
-**What scans cannot prove.** They find what is *known* (CVEs, malware signatures, malicious-package lists) and what
-*looks* suspicious. No tool proves that code has no hidden behaviour. That is why the source is public, the network
-list above is complete, the containers have no privileges, and you can check it all yourself:
+**Check it yourself.** The source is public, the network list above is complete and the containers have no
+privileges, so you can run your own security checks, with these tools or any other you trust:
 
 ```sh
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy image ghcr.io/kairocrafthq/charts-engine:latest
