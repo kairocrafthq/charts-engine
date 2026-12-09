@@ -217,3 +217,35 @@ class YahooPlugin(unittest.TestCase):
         df = pd.DataFrame({"Open": [1.0, float("nan")], "High": [2.0, 2.0], "Low": [0.5, 0.5], "Close": [1.5, 1.5], "Volume": [10, 0]}, index=idx)
         self.assertEqual(yahoo.frame_bars(df), [(1796394600, 1.0, 2.0, 0.5, 1.5, 10.0, None, None)])   # the NaN row dropped
         self.assertEqual(yahoo.frame_bars(df, daily=True)[0][0], 1796342400)                          # 2026-12-04 00:00 UTC
+
+
+class TermsKept(unittest.TestCase):
+    """The collector's terms: the cloud's last answer is kept, used while the cloud cannot be asked, and removed when
+    the cloud says they are not accepted (engine/collector/core.py terms_accepted)."""
+
+    def test_kept_while_the_cloud_is_down(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from engine import cloudrpc, config as cfg
+        from engine.collector import core, terms
+        old = cfg.ENGINE_DATA_DIR
+        with tempfile.TemporaryDirectory() as d:
+            cfg.ENGINE_DATA_DIR = Path(d)
+            ok = {"version": core.TERMS_VERSION, "at": 1}
+            down = mock.Mock(side_effect=cloudrpc.RPCError("cloud not reachable"))
+            try:
+                with mock.patch.object(cloudrpc, "owners", return_value=["u1"]):
+                    with mock.patch.object(terms, "accepted", return_value=ok):
+                        self.assertEqual(core.terms_accepted(fresh=True), ok)
+                    with mock.patch.object(terms, "accepted", down):
+                        self.assertEqual(core.terms_accepted(fresh=True), ok)       # kept
+                with mock.patch.object(cloudrpc, "owners", return_value=None):  # a restart while the cloud is down
+                    self.assertEqual(core.terms_accepted(fresh=True), ok)
+                with mock.patch.object(cloudrpc, "owners", return_value=["u1"]):
+                    with mock.patch.object(terms, "accepted", return_value=None):   # the cloud: not accepted
+                        self.assertIsNone(core.terms_accepted(fresh=True))
+                    with mock.patch.object(terms, "accepted", down):
+                        self.assertIsNone(core.terms_accepted(fresh=True))          # removed, not kept
+            finally:
+                cfg.ENGINE_DATA_DIR = old

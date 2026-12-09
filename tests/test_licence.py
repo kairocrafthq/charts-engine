@@ -95,5 +95,114 @@ class EngineKeyStore(unittest.TestCase):
                 config.ENGINE_DATA_DIR, config.ENGINE_KEY = old
 
 
+
+def refusal(secret=SECRET, key=KEY, age=0, **over):
+    now = int(time.time()) - age
+    return jwt.encode({"iss": config.JWT_ISSUER, "aud": config.REFUSAL_AUDIENCE, "kh": cloudrpc.hash_key(key)[:16],
+                       "product": "charts", "reason": "revoked", "iat": now, "exp": now + 900, **over}, secret)
+
+
+class Offline(unittest.TestCase):
+    """Collecting while the cloud is unreachable (decided 2026-12-09): only after a valid licence, at most
+    COLLECT_OFFLINE_DAYS after it expired, never after the cloud's signed refusal; unsigned errors are outages."""
+
+    def setUp(self):
+        self.old = (config.ENGINE_DATA_DIR, config.ENGINE_KEY, licence._cloud_keys)
+        self.dir = tempfile.TemporaryDirectory()
+        config.ENGINE_DATA_DIR, config.ENGINE_KEY = Path(self.dir.name), KEY
+        licence._cloud_keys = lambda refresh=False: keys()
+        licence._tok.update(token="", claims=None, error="", at=0.0, want=False)
+
+    def tearDown(self):
+        config.ENGINE_DATA_DIR, config.ENGINE_KEY, licence._cloud_keys = self.old
+        licence._tok.update(token="", claims=None, error="", at=0.0, want=False)
+        self.dir.cleanup()
+
+    def licensed(self, exp):
+        c = licence.check_token(token(exp=exp), keys(), KEY, now=exp - 60)
+        licence._tok.update(token="t", claims=c, error="")
+        licence._note_collect(c)
+
+    def test_signed_refusal_only(self):
+        self.assertEqual(licence.verify_refusal(refusal(), KEY), "revoked")
+        self.assertIsNone(licence.verify_refusal(refusal(secret=OTHER), KEY))            # not the cloud's key
+        self.assertIsNone(licence.verify_refusal(refusal(key="ue_other"), KEY))          # another engine's
+        self.assertIsNone(licence.verify_refusal(refusal(age=3600), KEY))                # old: replayed
+        self.assertIsNone(licence.verify_refusal(token(), KEY))                          # a licence is not a refusal
+        self.assertIsNone(licence.verify_refusal("", KEY))
+        self.assertIsNone(licence.verify_refusal("not.a.jwt", KEY))
+        # and a refusal is never a licence
+        with self.assertRaises(licence.LicenceError):
+            licence.check_token(refusal(), keys(), KEY)
+
+    def test_never_licensed_does_not_collect(self):
+        st = licence.collect_status()
+        self.assertFalse(st["ok"])
+        self.assertIn("no valid licence", st["error"])
+
+    def test_expired_licence_collects_for_seven_days(self):
+        exp = int(time.time()) - 3600     # expired an hour ago: the cloud could not be reached
+        self.licensed(exp)
+        self.assertFalse(licence.ok())   # the API serves nothing
+        st = licence.collect_status()
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["offline_until"], int(exp + config.COLLECT_OFFLINE_DAYS * 86400))
+        # a restart while offline: the store keeps it
+        licence._tok.update(token="", claims=None)
+        self.assertTrue(licence.collect_ok())
+        # past the days: stops
+        self.licensed(int(time.time() - config.COLLECT_OFFLINE_DAYS * 86400 - 60))
+        licence._tok.update(token="", claims=None)
+        st = licence.collect_status()
+        self.assertFalse(st["ok"])
+        self.assertIn("not been reachable", st["error"])
+
+    def test_signed_refusal_stops_it(self):
+        self.licensed(int(time.time()) - 3600)
+        licence._tok.update(token="", claims=None)
+        licence.note_refused("revoked")
+        st = licence.collect_status()
+        self.assertFalse(st["ok"])
+        self.assertIn("refused", st["error"])
+        # a valid licence again (re-licensed): collecting is allowed again
+        self.licensed(int(time.time()) - 60)
+        self.assertTrue(licence.collect_ok())
+
+    def test_another_key_does_not_inherit_it(self):
+        self.licensed(int(time.time()) - 3600)
+        licence._tok.update(token="", claims=None)
+        config.ENGINE_KEY = "ue_new_pairing"
+        self.assertFalse(licence.collect_ok())
+
+    def test_renewal_outage_and_refusal(self):
+        exp = int(time.time()) + 3600
+        self.licensed(exp)
+        orig = cloudrpc._call_cloud
+        try:
+            # an outage (a proxy's 403 without the cloud's signature, a 5xx): the licence holds
+            def outage(*a, **k):
+                raise cloudrpc.RPCError("cloud licence.renew: 403 Forbidden")
+            cloudrpc._call_cloud = outage
+            self.assertFalse(licence.renew_now())
+            self.assertTrue(licence.ok())
+            # an unsigned LicenceError: an outage too
+            def unsigned(*a, **k):
+                raise licence.LicenceError("This engine's key was revoked")
+            cloudrpc._call_cloud = unsigned
+            self.assertFalse(licence.renew_now())
+            self.assertTrue(licence.ok())
+            # the cloud's signed refusal: ends the licence and the collector
+            def signed(*a, **k):
+                e = licence.LicenceError("The Pro plan includes no User Engine")
+                e.refusal = refusal()
+                raise e
+            cloudrpc._call_cloud = signed
+            self.assertFalse(licence.renew_now())
+            self.assertFalse(licence.ok())
+            self.assertFalse(licence.collect_ok())
+        finally:
+            cloudrpc._call_cloud = orig
+
+
 if __name__ == "__main__":
     unittest.main()

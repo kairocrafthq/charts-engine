@@ -248,7 +248,11 @@ browser (the app) ──bearer JWT──▶ engine ──▶ ClickHouse (market 
 - **Licence**: the cloud signs a licence JWT for a paired engine on a plan with User Engines. It is bound to the
   engine's key and renewed every hour (`engine/licence.py`). Without a valid licence the engine serves nothing
   except its version, the setup page and pairing, and its loops stop. The backtester checks the licence on every
-  call too (`backtester/licence_gate.py`). There is no grace period.
+  call too (`backtester/licence_gate.py`). There is no grace period. The collector alone keeps collecting while
+  the cloud is only **unreachable** (no connection, DNS, a 5xx, a proxy's 403): for up to 7 days after the licence
+  expired (`COLLECT_OFFLINE_DAYS`), and only on an engine that has held a valid licence, so an outage leaves no gap
+  in your history. It stops at once on the cloud's **signed** refusal (a revoked key, a plan without the engine, a
+  copy on another machine). It also keeps the cloud's last answer on its terms for that time.
 - **The cloud's functions**: the engine reads and writes the users' content only by calling a fixed set of cloud
   functions by name (`engine/cloudrpc.py`). [`rpc_contract.json`](rpc_contract.json) lists them. The engine's tests
   check that it calls only these, and the cloud's tests check that it serves each of them.
@@ -486,6 +490,14 @@ The other markets have the same tables in their own databases, each with its own
 | COIN-M futures | `<CH_MARKET_DB>_cm` | `BINANCECM` (live: Binance COIN-M) | volume in contracts (100 USD for BTC, 10 USD for the others); `oi_usd` = contracts × size |
 | Source plugins | `<CH_MARKET_DB>_<id>` (bybit, okx, hyperliquid, ccxt, alpaca, polygon, yahoo) | BYBIT, OKX, HYPERLIQUID, the CCXT exchange (KRAKEN …), ALPACA, POLYGON, YAHOO (no live) | 1m bars + 1h / 4h / 1D; funding for Bybit, OKX, Hyperliquid |
 | Options | `<CH_MARKET_DB>_options` | `BVOL` (no live) | the BVOL index (BTCBVOLUSDT, ETHBVOLUSDT) as 1m bars of its per-second values, no volume; Vision only, a day behind |
+
+**The data sources' terms are the user's responsibility.** The engine fetches data from the sources you turn on,
+with your API keys where they need them; their terms of use and data licences (exchanges, Alpaca, Polygon, Yahoo …)
+apply to you, including what you may store and for what purpose.
+
+**Yahoo Finance** (the `yahoo` plugin, through [yfinance](https://github.com/ranaroussi/yfinance)) is an
+**unofficial source**: Yahoo offers no public API for it, it can change or stop without notice, and its data is for
+**personal use** only (Yahoo's terms). Use a licensed source (Alpaca, Polygon) for anything else.
 
 ## Development
 

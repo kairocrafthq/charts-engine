@@ -26,7 +26,9 @@ ERRORS: dict[str, type] = {}        # application errors passed from the cloud t
 
 
 class RPCError(Exception):
-    pass
+    """A failed cloud call. `refused`: the cloud's signed refusal of this engine (engine/licence.py verify_refusal);
+    anything else (no connection, DNS, a 5xx, a proxy's or CDN's 403) is an outage."""
+    refused = False
 
 
 def passthrough(cls: type) -> type:
@@ -85,17 +87,23 @@ def _call_cloud(name: str, args: list, kwargs: dict, key: str | None = None):
             out = json.loads(r.read())
     except urllib.error.HTTPError as e:
         try:
-            msg = json.loads(e.read()).get("error")
+            err = json.loads(e.read())
+            msg, refusal = err.get("error"), err.get("refusal")
         except Exception:
-            msg = e.reason
-        if e.code == 403 and name != "licence.renew":
-            from . import licence
+            msg, refusal = e.reason, None
+        from . import licence
+        refused = bool(e.code == 403 and refusal and licence.verify_refusal(refusal, key))
+        if refused and key == engine_key():   # this engine's own key (not a call made with another one)
             licence.note_refused(str(msg))
-        if e.code == 403 and _refused.get(key, 0) < time.time():
+        if not refused:   # an outage (a 5xx, a proxy's 403 …): try again in a while
+            _refused[key] = max(_refused.get(key, 0), time.time() + 30)
+        elif _refused.get(key, 0) < time.time():
             _refused[key] = time.time() + REFUSED_PAUSE
             print(f"User Engine: the cloud refused this engine's key ({msg}); pair it again (user menu → User "
                   f"Engine…). Alerts and paper trading pause.", file=sys.stderr)
-        raise RPCError(f"cloud {name}: {e.code} {msg}") from None
+        err = RPCError(f"cloud {name}: {e.code} {msg}")
+        err.refused = refused
+        raise err from None
     except (urllib.error.URLError, OSError) as e:
         _refused[key] = max(_refused.get(key, 0), time.time() + 30)   # the cloud is down: try again in a while
         raise RPCError(f"cloud not reachable ({name}): {getattr(e, 'reason', e)}") from None
@@ -103,7 +111,9 @@ def _call_cloud(name: str, args: list, kwargs: dict, key: str | None = None):
         from . import licence
         licence.note_state(out["lic"])
     if out.get("raise") in ERRORS:
-        raise ERRORS[out["raise"]](out.get("error") or "")
+        exc = ERRORS[out["raise"]](out.get("error") or "")
+        exc.refusal = out.get("refusal")   # the cloud's signed refusal with a LicenceError
+        raise exc
     return out.get("result")
 
 

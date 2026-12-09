@@ -51,7 +51,7 @@ def _cloud_keys(refresh: bool = False) -> dict:
             _keys.update(keys=jwt.keys_from_jwks(json.loads(r.read())), at=time.time())
     except Exception as e:   # noqa: BLE001
         if not _keys["keys"]:
-            raise LicenceError(f"The cloud's licence keys are not reachable: {e}") from None
+            raise CloudUnreachable(f"The cloud's licence keys are not reachable: {e}") from None
     return _keys["keys"]
 
 
@@ -87,6 +87,71 @@ def check_token(token: str, keys: dict, key: str, now: float | None = None) -> d
     return claims
 
 
+class CloudUnreachable(LicenceError):
+    """The cloud's licence keys could not be fetched: an outage, not a refusal."""
+
+
+def verify_refusal(token: str, key: str, now: float | None = None) -> str | None:
+    """The reason of the cloud's signed refusal of this engine (its key), None when it is not one: unsigned, signed
+    by another key, for another engine, or older than 15 minutes. Only this stops the collector (no outage does)."""
+    if not token or not key:
+        return None
+    try:
+        c = jwt.decode(token, _cloud_keys(), audience=config.REFUSAL_AUDIENCE, issuer=config.JWT_ISSUER, now=now)
+    except (jwt.JWTError, LicenceError):
+        return None
+    if c.get("kh") != cloudrpc.hash_key(key)[:16] or c.get("product") != PRODUCT:
+        return None
+    return str(c.get("reason") or "refused")
+
+
+# ---- collecting while the cloud is unreachable (decided 2026-12-09): an engine that has held a valid licence may
+# keep its collector running when the licence expires only because the cloud could not be reached, for at most
+# COLLECT_OFFLINE_DAYS after it expired; a signed refusal (revoked, plan, copy) stops it at once. Kept in the
+# engine's store ({kh, until, refused}) so a restart while offline changes nothing. The API never serves offline.
+def _collect_row() -> dict:
+    from . import localstore
+    return next((r for r in localstore.rows("engine") if r.get("id") == "collect"), None) or {}
+
+
+def _note_collect(claims: dict | None = None, refused: bool = False) -> None:
+    from . import localstore
+    key = cloudrpc.engine_key()
+    if not key:
+        return
+    kh = cloudrpc.hash_key(key)[:16]
+    row = _collect_row()
+    if claims is not None:
+        new = {"id": "collect", "kh": kh, "until": int(claims["exp"]), "refused": False}
+    elif refused:
+        new = {**row, "id": "collect", "kh": kh, "until": int(row.get("until") or 0), "refused": True}
+    else:
+        return
+    if {k: row.get(k) for k in ("kh", "until", "refused")} != {k: new[k] for k in ("kh", "until", "refused")}:
+        localstore.upsert("engine", [{**new, "updated_at": time.time()}])
+
+
+def collect_status() -> dict:
+    """Whether the collector may run: {"ok", "offline_until" (when collecting without a licence), "error"}."""
+    if ok():
+        return {"ok": True, "offline_until": 0, "error": ""}
+    key = cloudrpc.engine_key()
+    row = _collect_row()
+    if not key or row.get("kh") != cloudrpc.hash_key(key)[:16] or not row.get("until"):
+        return {"ok": False, "offline_until": 0, "error": "the engine has no valid licence"}
+    if row.get("refused"):
+        return {"ok": False, "offline_until": 0, "error": "the cloud refused this engine's licence"}
+    until = int(row["until"] + config.COLLECT_OFFLINE_DAYS * 86400)
+    if time.time() >= until:
+        return {"ok": False, "offline_until": 0,
+                "error": f"the cloud has not been reachable for {config.COLLECT_OFFLINE_DAYS:g} days since the licence expired"}
+    return {"ok": True, "offline_until": until, "error": ""}
+
+
+def collect_ok() -> bool:
+    return collect_status()["ok"]
+
+
 def renew_now(reason: str = "") -> bool:
     """ask the cloud for a new licence; keeps the error when refused (no grace: a refusal ends it)."""
     key = cloudrpc.engine_key()
@@ -102,16 +167,22 @@ def renew_now(reason: str = "") -> bool:
         out = cloudrpc._call_cloud("licence.renew", [], {"fingerprint": fingerprint(), "version": build}, key)
         claims = check_token(out["token"], _cloud_keys(), key)
     except LicenceError as e:
-        _drop(str(e))
+        if verify_refusal(getattr(e, "refusal", None) or "", key):   # the cloud's signed refusal: it ends now
+            _drop(str(e), refused=True)
+        else:   # unsigned, or the keys not reachable: like an outage, the current token holds until it expires
+            with _tlock:
+                _tok.update(error=f"renewal failed: {e}", want=False)
         return False
     except cloudrpc.RPCError as e:
-        with _tlock:   # the cloud is not reachable: the current token holds until it expires (then: no licence)
+        if e.refused:   # 403 with the cloud's signed refusal (a revoked key)
+            _drop("the engine key was refused (revoked)", refused=True)
+            return False
+        with _tlock:   # an outage (no connection, DNS, a 5xx, a proxy's 403): the token holds until it expires
             _tok.update(error=f"renewal failed: {e}", want=False)
-            if "403" in str(e):
-                _tok.update(token="", claims=None, error="the engine key was refused (revoked)")
         return False
     with _tlock:
         _tok.update(token=out["token"], claims=claims, error="", at=time.time(), want=False)
+    _note_collect(claims)
     from . import localstore
     localstore.upsert("engine", [{"id": "licence", "token": out["token"], "updated_at": time.time()}])
     if reason:
@@ -120,11 +191,13 @@ def renew_now(reason: str = "") -> bool:
     return True
 
 
-def _drop(why: str) -> None:
+def _drop(why: str, refused: bool = False) -> None:
     with _tlock:
         if _tok["claims"] or _tok["error"] != why:
             print(f"User Engine: no valid licence: {why}", file=sys.stderr)
         _tok.update(token="", claims=None, error=why, at=time.time(), want=False)
+    if refused:
+        _note_collect(refused=True)
     from . import localstore
     localstore.upsert("engine", [{"id": "licence", "token": "", "updated_at": time.time()}])
 
@@ -139,8 +212,8 @@ def note_state(st: str) -> None:
 
 def note_refused(msg: str) -> None:
     """The cloud refused this engine's key: the licence ends at once."""
-    if _tok.get("claims"):
-        _drop(f"the engine key was refused ({msg})")
+    if _tok.get("claims") or not _collect_row().get("refused"):
+        _drop(f"the engine key was refused ({msg})", refused=True)
 
 
 def status() -> dict:
@@ -174,6 +247,7 @@ def start_loop() -> None:
         try:
             claims = check_token(row["token"], _cloud_keys(), key)
             _tok.update(token=row["token"], claims=claims, error="", at=time.time())
+            _note_collect(claims)
         except LicenceError:
             pass
 

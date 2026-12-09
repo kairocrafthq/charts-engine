@@ -13,6 +13,7 @@ websockets (no weight). It starts only with the engine licensed and the collecto
 import collections
 import json
 import threading
+import sys
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
@@ -66,6 +67,7 @@ _st = {
     "bytes": 0, "rows": 0, "current": [], "queue": 0, "symbols": [], "catchup": "", "foreign": {},
     "live": {"connections": 0, "streams": 0, "messages": 0, "last_message": 0, "reconnects": 0, "bars": 0, "liqs": 0, "trades": 0},
     "rest": {"calls": 0, "refused": 0, "events": []}, "source": "", "reconciled_at": 0,
+    "offline_until": 0,
 }
 _errors: collections.deque = collections.deque(maxlen=50)
 _activity = {"at": 0.0}
@@ -194,15 +196,24 @@ def terms_accepted(fresh: bool = False) -> dict | None:
         return _terms_cache["v"]
     from . import terms
     from .. import cloudrpc
-    v = None
+    v, answered = None, False
     for uid in cloudrpc.owners() or []:
         try:
             t = terms.accepted(uid)
-        except Exception:   # noqa: BLE001
+        except Exception:   # noqa: BLE001  (the cloud not reachable)
             continue
+        answered = True
         if t and t.get("version") == TERMS_VERSION:
             v = t
             break
+    # the last answer is kept in the engine's store: while the cloud cannot be asked (an outage, a restart while it
+    # is down) the collector goes on with it; the cloud's answer that they are not accepted removes it
+    row = next((r for r in localstore.rows("collector") if r.get("id") == "terms"), None) or {}
+    kept = row.get("accepted") if (row.get("accepted") or {}).get("version") == TERMS_VERSION else None
+    if answered and v != kept:
+        localstore.upsert("collector", [{"id": "terms", "accepted": v, "updated_at": time.time()}])
+    elif not answered:
+        v = kept
     _terms_cache.update(at=time.time(), v=v)
     return v
 
@@ -750,14 +761,19 @@ def _run() -> None:
             if not s["enabled"]:
                 _st.update(state="off", error="")
                 runner.stop_all()
-            elif not licence.ok():
-                _st.update(state="waiting", error="the engine has no valid licence")
+            elif not (lc := licence.collect_status())["ok"]:
+                _st.update(state="waiting", error=lc["error"], offline_until=0)
                 runner.stop_all()
             elif not terms_accepted():
                 _st.update(state="waiting", error="the collector's terms are not accepted yet")
                 runner.stop_all()
             else:
-                _st.update(error="", started_at=_st["started_at"] or int(time.time()))
+                # offline_until: collecting while the cloud is unreachable, until then (the API serves nothing)
+                if lc["offline_until"] and not _st["offline_until"]:
+                    print("Collector: the cloud is not reachable; collecting goes on until "
+                          f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(lc['offline_until']))} UTC (the engine serves "
+                          "nothing until its licence renews)", file=sys.stderr)
+                _st.update(error="", started_at=_st["started_at"] or int(time.time()), offline_until=lc["offline_until"])
                 _st["foreign"] = {t: why for t, why in schema.ensure(_client(), s["database"]).items() if why}
                 for m in _markets(s):   # the other markets' databases
                     if m != "um":

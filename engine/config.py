@@ -44,6 +44,11 @@ AUTH_RATE_LIMIT = int(os.environ.get("AUTH_RATE_LIMIT", "20"))   # setup page pa
 JWT_ISSUER = os.environ.get("JWT_ISSUER", "charting-cloud")
 ENGINE_AUDIENCE = "charting-engine"
 LICENCE_AUDIENCE = "kairocraft-licence"
+REFUSAL_AUDIENCE = "kairocraft-licence-refusal"   # the cloud's signed refusal (engine/licence.py)
+# the collector keeps collecting while the cloud is unreachable, up to this many days after the last licence expired
+# (decided 2026-12-09). A constant, not a setting: it is part of the licence check (LICENSE: the licence key
+# functionality is not to be circumvented)
+COLLECT_OFFLINE_DAYS = 7
 LICENCE_RENEW_MIN = float(os.environ.get("LICENCE_RENEW_MIN", "60"))
 API_VERSION = 1   # bumped on a breaking change between the UI and the User Engine
 
