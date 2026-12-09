@@ -80,7 +80,7 @@ services:
 
   clickhouse:
     profiles: ["clickhouse"]
-    image: clickhouse/clickhouse-server:25.8.33.6@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
+    image: clickhouse/clickhouse-server:26.11.12.3@sha256:4b3b8a569058c6413d7669037d959e8199d5524e290302d2968f96b33f954afb
     environment:
       CLICKHOUSE_USER: ${CH_USER:-engine}
       CLICKHOUSE_PASSWORD: ${CH_PASSWORD:?set CH_PASSWORD in .env}
