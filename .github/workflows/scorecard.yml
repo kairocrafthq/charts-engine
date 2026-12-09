@@ -1,0 +1,32 @@
+# OpenSSF Scorecard (https://scorecard.dev): the repository's security practices (pinned dependencies, branch
+# protection, code review, dangerous workflows, signed releases …), scored weekly. The results are published by
+# OpenSSF (https://scorecard.dev/viewer/?uri=github.com/<owner>/charts-engine) and shown in the Security tab.
+name: scorecard
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 2"     # Tuesdays, 05:23 UTC
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      id-token: write          # publishing the results to OpenSSF
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@v2.6.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: true
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: scorecard.sarif
+          category: scorecard

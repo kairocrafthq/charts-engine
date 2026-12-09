@@ -77,7 +77,11 @@ fi
 
 # ---- start
 say "Starting the User Engine (version $VERSION)…"
-if [ "${ENGINE_NO_PULL:-0}" = "1" ]; then docker compose up -d --pull missing; else docker compose pull -q && docker compose up -d; fi
+if [ "${ENGINE_NO_PULL:-0}" = "1" ]; then UP_PULL="--pull missing"; else docker compose pull -q; UP_PULL=""; fi
+# the engine runs as user 10001 since 0.9: an older installation's data volume (made as root) is handed over once
+docker compose run --rm --no-deps --user 0 --entrypoint chown engine -R 10001:10001 /data >/dev/null 2>&1 || true
+# shellcheck disable=SC2086
+docker compose up -d $UP_PULL
 
 port=$(sed -n 's/^ENGINE_PORT=//p' .env); port=${port:-8090}
 i=0

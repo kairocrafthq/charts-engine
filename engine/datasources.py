@@ -55,12 +55,22 @@ DEFAULT_COLUMNS = {"symbol": "symbol", "time": "timestamp", "open": "open", "hig
 
 
 def _secret_key() -> bytes:
+    """SECRET_KEY from the environment, else the engine's own key in its data volume (ENGINE_DATA_DIR/secret.key,
+    made once, 0600): it encrypts the data sources' passwords and the collector's / access settings' API keys, so it
+    must survive updates (it was written to the image's .env before: lost with the container)."""
     key = os.environ.get("SECRET_KEY")
     if not key:
-        key = secrets.token_hex(32)
-        env = config.ROOT / ".env"
-        with open(env, "a") as f:
-            f.write(f"\n# Encrypts data source passwords. Do not change once sources exist.\nSECRET_KEY={key}\n")
+        f = config.ENGINE_DATA_DIR / "secret.key"
+        try:
+            key = f.read_text().strip()
+        except FileNotFoundError:
+            key = ""
+        if not key:
+            key = secrets.token_hex(32)
+            config.ENGINE_DATA_DIR.mkdir(parents=True, exist_ok=True)
+            fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as out:
+                out.write(key + "\n")
         os.environ["SECRET_KEY"] = key
     return hashlib.sha256(key.encode()).digest()
 

@@ -3,9 +3,14 @@
 # Answers only calls carrying the engine's valid licence JWT (backtester/licence_gate.py).
 FROM python:3.13-slim
 
+# the base image's Debian packages with their security fixes (Trivy: .github/workflows/security.yml)
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY backtester/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+ && pip install --no-cache-dir --only-binary=:all: "setuptools>=84.1.0" \
+ && pip uninstall -y -q pip   # pip is not needed to run (its vendored libraries are older: Trivy)
 COPY backtester ./
 COPY engine/jwt.py ./licjwt.py
 RUN useradd -r -u 10001 bt && mkdir -p /cache && chown bt /cache

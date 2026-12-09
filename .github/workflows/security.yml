@@ -1,0 +1,231 @@
+# Security scans in the open: on every push and pull request, every day (new CVEs and malware signatures appear
+# after a release) and by hand. Results: the Security tab (code scanning, SARIF), each run's summary, an SBOM
+# (CycloneDX) per image. README.md "Security" explains each scan, what it can and cannot find, and the latest results.
+#
+#   Trivy         known vulnerabilities (CVEs) of the OS packages and libraries, committed secrets, misconfigurations
+#   OSV-Scanner   known MALICIOUS packages (OpenSSF malicious-packages, MAL-…) and known vulnerabilities
+#   GuardDog      malicious-code patterns (exfiltration, obfuscation, download-and-run …) in our code and our
+#                 Python dependencies (heuristics: hits are reviewed, see README.md)
+#   ClamAV        malware signatures over every file of each image
+#   Bandit        security mistakes in our Python code (SARIF)
+# CodeQL (codeql.yml) and OpenSSF Scorecard (scorecard.yml) run in their own workflows.
+name: security
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"     # daily, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write     # SARIF into the Security tab
+
+env:
+  TRIVY_VERSION: v0.77.0
+
+jobs:
+  source:
+    name: source (dependencies, secrets, misconfigurations)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: scan (SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          format: sarif
+          output: trivy-source.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: trivy-source.sarif
+          category: trivy-source
+      - name: summary (table)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          format: table
+          output: trivy-source.txt
+          skip-setup-trivy: true
+      - run: |
+          { echo '### Trivy: source'; echo '```'; cat trivy-source.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # a committed secret fails the run
+      - name: no secrets
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: "1"
+          skip-setup-trivy: true
+
+  malicious:
+    name: malicious code (OSV-Scanner, GuardDog, Bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install -q guarddog==3.2.0 "bandit[sarif]==1.9.4"
+      - name: OSV-Scanner (known malicious packages, MAL-…, and known vulnerabilities)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:v2.7.1 scan source -r /src \
+            -L /src/docker/engine-requirements.txt -L /src/docker/engine-nodeps.txt -L /src/backtester/requirements.txt \
+            --format json > osv.json || true
+          python3 - <<'PY'
+          import json, os
+          d = json.load(open("osv.json"))
+          rows = [(p["package"]["name"], v["id"]) for r in d.get("results", []) for p in r.get("packages", []) for v in p.get("vulnerabilities", [])]
+          mal = [x for x in rows if x[1].startswith("MAL-")]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(f"### OSV-Scanner\n{len(mal)} known malicious package(s), {len(rows) - len(mal)} known vulnerability record(s)\n\n")
+              for n, i in rows: f.write(f"- {n}: {i}\n")
+          raise SystemExit(1 if mal else 0)
+          PY
+      - name: GuardDog (malicious-code patterns in our code and our dependencies)
+        run: |
+          guarddog pypi scan . --no-sandbox --output-format json > gd-source.json || true
+          guarddog npm scan . --no-sandbox --output-format json > gd-source-js.json || true
+          for f in docker/engine-requirements.txt docker/engine-nodeps.txt backtester/requirements.txt; do
+            guarddog pypi verify "$f" --no-sandbox --output-format json > "gd-$(basename "$f" .txt).json" || true
+          done
+          python3 - <<'PY'
+          import glob, json, os
+          out = ["### GuardDog (heuristics: every hit is listed; README.md explains the reviewed ones)"]
+          for fn in sorted(glob.glob("gd-*.json")):
+              try:
+                  d = json.load(open(fn))
+              except ValueError:
+                  out.append(f"- {fn}: no result"); continue
+              items = d if isinstance(d, list) else [{"dependency": fn, "result": d}]
+              for x in items:
+                  r = x.get("result", x); res = r.get("results") or {}
+                  hits = {k: len(v) if isinstance(v, list) else 1 for k, v in res.items() if v}
+                  out.append(f"- {fn} {x.get('dependency', '')}: {r.get('issues', 0)} hit(s) {hits}")
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(out) + "\n\n")
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guarddog-and-osv
+          path: "*.json"
+      - name: Bandit (SARIF)
+        run: bandit -r engine backtester server.py -f sarif -o bandit.sarif --exit-zero
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: bandit.sarif
+          category: bandit
+
+  images:
+    name: image ${{ matrix.image }} (built from this commit)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [engine, jsworker, backtester]
+    steps:
+      - uses: actions/checkout@v7
+      - name: build
+        run: docker build -f docker/${{ matrix.image }}.Dockerfile -t scan/${{ matrix.image }}:${{ github.sha }} .
+      - name: scan (SARIF)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan/${{ matrix.image }}:${{ github.sha }}
+          scanners: vuln,secret,misconfig
+          format: sarif
+          output: trivy-${{ matrix.image }}.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: trivy-${{ matrix.image }}.sarif
+          category: trivy-image-${{ matrix.image }}
+      - name: summary (table)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan/${{ matrix.image }}:${{ github.sha }}
+          scanners: vuln,secret
+          format: table
+          output: trivy-${{ matrix.image }}.txt
+          skip-setup-trivy: true
+      - run: |
+          { echo '### Trivy: image ${{ matrix.image }}'; echo '```'; cat trivy-${{ matrix.image }}.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: SBOM (CycloneDX)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan/${{ matrix.image }}:${{ github.sha }}
+          format: cyclonedx
+          output: sbom-${{ matrix.image }}.cdx.json
+          skip-setup-trivy: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom-${{ matrix.image }}
+          path: sbom-${{ matrix.image }}.cdx.json
+      - name: OSV-Scanner on the image (known malicious packages)
+        run: |
+          docker save scan/${{ matrix.image }}:${{ github.sha }} -o image.tar
+          docker run --rm -v "$PWD:/w" ghcr.io/google/osv-scanner:v2.7.1 scan image --archive /w/image.tar --format json > osv-image.json || true
+          python3 -c "
+          import json; d = json.load(open('osv-image.json'))
+          mal = [(p['package']['name'], v['id']) for r in d.get('results', []) for p in r.get('packages', []) for v in p.get('vulnerabilities', []) if v['id'].startswith('MAL-')]
+          print('malicious packages:', mal); raise SystemExit(1 if mal else 0)"
+      - name: ClamAV (malware signatures, every file of the image)
+        run: |
+          mkdir fs && docker export "$(docker create scan/${{ matrix.image }}:${{ github.sha }})" | tar -x -C fs 2>/dev/null || true
+          docker run --rm -v "$PWD/fs:/scan:ro" --entrypoint sh clamav/clamav:stable -c \
+            'freshclam --quiet; clamscan --version; clamscan -r -i --max-filesize=200M --max-scansize=400M /scan' | tee clamav.txt
+          { echo '### ClamAV: image ${{ matrix.image }}'; echo '```'; tail -n 12 clamav.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q "^Infected files: 0$" clamav.txt
+      # a critical vulnerability with a fix available fails the run (the badge in README.md shows it)
+      - name: no fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: scan/${{ matrix.image }}:${{ github.sha }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+
+  released:
+    name: released image ${{ matrix.image }}:latest (what installations pull)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [engine, jsworker, backtester]
+    steps:
+      - name: the image
+        id: ref
+        run: |
+          prefix="${{ vars.IMAGE_PREFIX }}"
+          ref="${prefix:-ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts}-${{ matrix.image }}:latest"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if docker pull -q "$ref"; then echo "found=1" >> "$GITHUB_OUTPUT"; else echo "No release of $ref yet." >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: scan (SARIF)
+        if: steps.ref.outputs.found == '1'
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: ${{ steps.ref.outputs.ref }}
+          scanners: vuln,secret
+          format: sarif
+          output: trivy-released-${{ matrix.image }}.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: steps.ref.outputs.found == '1'
+        with:
+          sarif_file: trivy-released-${{ matrix.image }}.sarif
+          category: trivy-released-${{ matrix.image }}

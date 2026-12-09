@@ -1,0 +1,3 @@
+# Installed with --no-deps (docker/engine.Dockerfile): CCXT without aiohttp / uvloop / zlib-ng (no wheels for this
+# Python; the collector uses CCXT's synchronous API only).
+ccxt==4.5.97

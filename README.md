@@ -22,49 +22,111 @@ version and a machine fingerprint (a hash). Market data stays on your machine.
 
 ## Install
 
-You need Docker and a Premium plan. On the machine that will run the engine:
+You need Docker (with Compose v2) and a Premium plan. Three ways, all with the same images and the same hardening:
+
+### 1. The installer (recommended)
 
 ```sh
 curl -fsSL https://charts.kairocraft.io/install-engine.sh | sh
 ```
 
-The installer writes the files of `deploy/` to `~/kairocraft-engine` (`.env` with a ClickHouse password and a setup token), starts
-the engine and prints a setup link. Open it, make a pairing code in the app (user menu → User Engine… → Pairing
-code) and enter it. The engine is paired with your account and gets its licence.
+Read it first if you like: it is [`deploy/install.sh`](deploy/install.sh) in this repository. It writes the files of
+`deploy/` to `~/kairocraft-engine` (`.env` with a random ClickHouse password and a setup token), pulls the images,
+starts them and prints a setup link. Open it, make a pairing code in the app (user menu → User Engine… → Pairing
+code) and enter it: the engine is paired with your account and gets its licence. Running the installer again
+updates the engine and keeps `.env`.
 
-Without the installer:
+### 2. Docker Compose by hand
 
 ```sh
-cd deploy && cp .env.example .env    # set CH_PASSWORD (and SETUP_TOKEN)
+git clone https://github.com/kairocrafthq/charts-engine && cd charts-engine/deploy
+cp .env.example .env        # set CH_PASSWORD (any long random string) and SETUP_TOKEN
 docker compose --profile clickhouse up -d
 ```
 
-To update: `docker compose pull && docker compose up -d`.
+Then open `http://localhost:8090/setup?token=<SETUP_TOKEN>`. Update: `docker compose pull && docker compose up -d`.
 
-Profiles (`COMPOSE_PROFILES` in `.env`):
+### 3. Plain `docker run`
+
+The engine is three containers: the **engine** (the API the app talks to), the **jsworker** (runs your ChartScript
+indicators, with no network at all) and the **backtester** (screener and backtests, reached only by the engine).
+With your own ClickHouse (`CH_URL`), and `VERSION` set to `latest` or a release tag:
+
+```sh
+IMG=ghcr.io/kairocrafthq/charts; VERSION=latest
+docker network create kairocraft-engine
+
+# jsworker: user scripts; no network, read-only, no capabilities, unprivileged (nobody)
+docker run -d --name engine-jsworker --restart unless-stopped \
+  --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --user 65534:65534 --memory 768m --pids-limit 64 \
+  -v engine-jsrun:/run/jsrun \
+  $IMG-jsworker:$VERSION
+
+# backtester: no published port (only the engine reaches it), read-only, no capabilities, unprivileged (10001)
+docker run -d --name engine-backtester --restart unless-stopped \
+  --network kairocraft-engine --network-alias backtester \
+  --read-only --tmpfs /cache:uid=10001,gid=10001 --cap-drop ALL --security-opt no-new-privileges \
+  --memory 1500m --pids-limit 64 \
+  -e CLOUD_URL=https://api.charts.kairocraft.io \
+  $IMG-backtester:$VERSION
+
+# engine: listens on this computer only (127.0.0.1), read-only, no capabilities, unprivileged (10001; group 65534
+# for the jsworker's socket); it writes only to its volume (/data) and /tmp
+docker run -d --name engine --restart unless-stopped \
+  --network kairocraft-engine \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --group-add 65534 \
+  -p 127.0.0.1:8090:8080 \
+  -v engine-data:/data -v engine-jsrun:/run/jsrun \
+  -e CLOUD_URL=https://api.charts.kairocraft.io -e CLOUD_PUBLIC_URL=https://charts.kairocraft.io \
+  -e ALLOWED_ORIGINS=https://charts.kairocraft.io -e SETUP_TOKEN=<a random string> \
+  -e CH_URL=http://<your-clickhouse>:8123 -e CH_USER=<user> -e CH_PASSWORD=<password> \
+  -e BACKTESTER_URL=http://backtester:8090 \
+  $IMG-engine:$VERSION
+```
+
+Then open `http://localhost:8090/setup?token=<SETUP_TOKEN>`. Without ClickHouse the engine starts but has no market
+history: use Compose's `clickhouse` profile, or run `clickhouse/clickhouse-server` on the same network.
+
+The engine does not need `--privileged`, the Docker socket, host networking or any capability, also for the
+Tailscale / Cloudflare tunnels (they run in user space).
+
+Compose profiles (`COMPOSE_PROFILES` in `.env`):
 
 | Profile | What |
 |---|---|
 | `clickhouse` | the bundled ClickHouse (leave it out to use your own: `CH_URL`, `CH_USER`, `CH_PASSWORD`) |
 | `caddy` | a server with its own name: HTTPS with Let's Encrypt (`ENGINE_DOMAIN`, `ACME_EMAIL`; ports 80 / 443) |
-| `tailscale` | reach it from your devices through Tailscale (`TS_AUTHKEY`; Funnel for a public https name) |
-| `cloudflared` | reach it through a Cloudflare Tunnel (`CF_TUNNEL_TOKEN`) |
+| `tailscale`, `cloudflared` | a tunnel in its own container (`TS_AUTHKEY` / `CF_TUNNEL_TOKEN`); simpler: the engine's page, *Access from other devices*, runs them inside the engine |
 
 The app in your browser calls the engine directly, at `http://localhost:8090` on the same computer or at the
 address you give it in the app.
+
+## What is required, what is optional
+
+| | Required? | |
+|---|---|---|
+| The engine, the jsworker, the backtester | yes | the three images |
+| ClickHouse | yes, for history | bundled (`clickhouse` profile) or your own; without it only live data |
+| The cloud (`CLOUD_URL`) | yes | pairing, the licence (no licence, no service), your alerts' definitions |
+| The collector | no | off until you accept its terms and start it on the engine's page |
+| Each collector source (Binance markets, Bybit, OKX, Hyperliquid, CCXT, Alpaca, Polygon, Yahoo) | no | each off until you turn it on |
+| Access from other devices (Tailscale Funnel, Cloudflare Tunnel, own address) | no | off (*this computer only*) until you choose one |
+| Caddy (HTTPS with your own domain) | no | the `caddy` profile |
 
 ## Configuration
 
 | Variable | Default | |
 |---|---|---|
 | `CLOUD_URL` | `https://api.charts.kairocraft.io` | the cloud API the engine pairs with |
+| `CLOUD_PUBLIC_URL` | `https://charts.kairocraft.io` | the app, for the engine page's sign-in |
 | `ALLOWED_ORIGINS` | `https://charts.kairocraft.io` | the app's origin (CORS; comma separated) |
 | `SETUP_TOKEN` | – | the setup page pairs only with it (the installer makes one) |
 | `ENGINE_KEY` | – | an engine key made in the app, instead of pairing on the setup page |
 | `CH_URL`, `CH_USER`, `CH_PASSWORD`, `CH_MARKET_DB` | bundled ClickHouse, `default` | the market data |
-| `ENGINE_BIND`, `ENGINE_PORT` | `127.0.0.1`, `8090` | where it listens |
-| `ENGINE_DATA_DIR` | `/data` | its own state: the key, the licence, data sources, collector settings |
-| `SECRET_KEY` | made on the first start | encrypts the data sources' passwords |
+| `ENGINE_BIND`, `ENGINE_PORT` | `127.0.0.1`, `8090` | where it listens (Compose) |
+| `ENGINE_DATA_DIR` | `/data` | its own state: the key, the licence, data sources, collector and access settings |
+| `SECRET_KEY` | made once in `/data/secret.key` | encrypts the data sources' passwords and the API keys / tunnel tokens you enter |
 
 ## How it works
 
@@ -87,6 +149,113 @@ browser (the app) ──bearer JWT──▶ engine ──▶ ClickHouse (market 
   check that it calls only these, and the cloud's tests check that it serves each of them.
 - **ChartScript** (custom indicators) runs in `jsworker`: Node with no network, a read-only file system, no
   capabilities, as nobody. It uses the same JavaScript as the app (`static/js`).
+
+## Network: what the engine connects to
+
+The engine opens connections only to the hosts below, and only when the feature that needs them is on. There is no
+telemetry, no analytics, no update check and no connection to your local network other than the ClickHouse servers
+you configure. You can check this in the source: the exchanges' addresses are in `engine/live.py`,
+`engine/collector/` and `backtester/bt/live.py`, the tunnels in `engine/access.py`; the cloud, ClickHouse and the
+backtester are the addresses you set (`CLOUD_URL`, `CH_URL` and your data sources, `BACKTESTER_URL`).
+
+| Destination | When | What for |
+|---|---|---|
+| the cloud (`CLOUD_URL`) | always | pairing, the hourly licence, your alerts' / paper strategies' definitions in, their results out; it sends its version, a machine fingerprint (a hash) and its address for other devices (if you set one) |
+| your ClickHouse (`CH_URL`) and the ClickHouse servers you add as data sources | always / if you add them | the market data |
+| `fapi.binance.com`, `api.binance.com`, `dapi.binance.com` (REST) | market data routes, the screener, the backtester | bars beyond your history, symbols, quotes, open interest |
+| `fstream.binance.com`, `dstream.binance.com` (websocket) | the collector's live streams | live bars, liquidations, trades |
+| `data.binance.vision` (and its file list on `s3-ap-northeast-1.amazonaws.com`) | the collector's backfill | Binance's public history files |
+| `api.bybit.com` / `stream.bybit.com`, `www.okx.com` / `ws.okx.com`, `api.hyperliquid.xyz`, the CCXT exchange's API, `data.alpaca.markets`, `api.polygon.io`, Yahoo Finance (`*.yahoo.com`) | only the collector sources you turn on | their bars and funding |
+| Tailscale (`*.tailscale.com`, its relays) or Cloudflare (its tunnel edge) | only if you choose that access mode | the tunnel |
+
+Inbound: only its port, published on `127.0.0.1` (this computer) unless you change `ENGINE_BIND`. The jsworker has
+no network at all; the backtester has no published port and is reached only by the engine.
+
+Docker does not limit outbound traffic by itself. To enforce the list above, put the engine behind your firewall or
+an egress proxy that allows only these hosts.
+
+Your exchange API keys never reach the engine: real orders go from your browser, and paper trading is simulated.
+
+## Security and transparency
+
+[![security](https://github.com/kairocrafthq/charts-engine/actions/workflows/security.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/security.yml)
+[![codeql](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/kairocrafthq/charts-engine/badge)](https://scorecard.dev/viewer/?uri=github.com/kairocrafthq/charts-engine)
+
+You run this code on your machine, so you should be able to check what it does. The source is all here, the images
+are built from it by the public workflow [`images.yml`](.github/workflows/images.yml), and the scans below run in
+public on every change and **every day**.
+
+**Hardening** (the defaults of `deploy/docker-compose.yml` and the commands above): every container runs as an
+unprivileged user, with a read-only file system, no Linux capabilities and `no-new-privileges`; the engine writes
+only to its volume and `/tmp`; the jsworker has no network; pip and npm are removed from the images (not needed to
+run); the Debian packages are upgraded at build time.
+
+**The scans** ([`security.yml`](.github/workflows/security.yml), [`codeql.yml`](.github/workflows/codeql.yml),
+[`scorecard.yml`](.github/workflows/scorecard.yml); results in the repository's Security tab and each run's
+summary, with an SBOM per image):
+
+| Scan | Looks for | Run on |
+|---|---|---|
+| [Trivy](https://trivy.dev) | known vulnerabilities (CVEs) in OS packages and libraries, committed secrets, Dockerfile / compose misconfigurations | the source, the three images, the released images daily |
+| [OSV-Scanner](https://google.github.io/osv-scanner/) | **known malicious packages** (the OpenSSF malicious-packages database, `MAL-…`) and known vulnerabilities | the source's dependency lists, the images |
+| [GuardDog](https://github.com/DataDog/guarddog) | **malicious-code patterns**: data exfiltration, obfuscated code, download-and-run, reading credentials, silent processes | our code, our Python dependencies |
+| [ClamAV](https://www.clamav.net) | **malware signatures** | every file of each image |
+| [CodeQL](https://codeql.github.com) | security bugs in our Python and JavaScript (security-extended queries) | the source, weekly and on changes |
+| [Bandit](https://bandit.readthedocs.io) | security mistakes in our Python | the source |
+| [OpenSSF Scorecard](https://scorecard.dev) | the repository's practices (reviews, pinned dependencies, dangerous workflows …), published by OpenSSF | weekly |
+
+A run fails on: a committed secret, a known malicious package, a ClamAV detection, or a critical vulnerability that
+has a fix.
+
+**Latest results** (2026-12-09, the images of that day, run locally with the same tools; the badges above show the current state):
+
+| Scan (version) | engine | jsworker | backtester |
+|---|---|---|---|
+| ClamAV 1.5.5 (3,628,211 signatures) | 0 infected / 13,030 files | 0 / 3,165 | 0 / 7,648 |
+| OSV-Scanner 2.7.1: known malicious packages | 0 | 0 | 0 |
+| Trivy 0.77.0: secrets / misconfigurations | 0 / 0 | 0 / 0 | 0 / 0 |
+| Trivy: CRITICAL vulnerabilities | 0 | 0 | 0 |
+| Trivy: HIGH / MEDIUM / LOW without a fix (Debian 13 base) | 47 / 55 / 68 | 46 / 60 / 67 | 47 / 55 / 68 |
+| Trivy: with a fix available | 24 (Go stdlib in `tailscale` / `cloudflared`, severity not rated) | 0 | 0 |
+
+| Scan on the source | Result |
+|---|---|
+| Trivy (secrets, misconfigurations, dependencies) | 0 / 0 / 0 |
+| OSV-Scanner (dependency lists) | 0 malicious packages |
+| GuardDog 3.2.0 | 9 heuristic hits on our code, all reviewed (below); dependencies: numpy 11, numba 18 (test files), TA-Lib 0 |
+| Bandit 1.9.4 | 0 high; 62 medium, 20 low, all reviewed (below) |
+
+What the findings are:
+
+- **Vulnerabilities without a fix** (HIGH / MEDIUM / LOW): in Debian 13's own packages (glibc, OpenSSL, util-linux …)
+  for which Debian has not released a fix yet; the daily build picks fixes up as they come. The only ones with a fix
+  elsewhere are in the Go standard library inside the `tailscale` / `cloudflared` binaries (we ship their latest
+  releases; the fix comes with their next one). They run only if you turn on that access mode.
+- **GuardDog** is a heuristic: it flags capabilities and patterns, not proven malware. On our code it flags: reading
+  our own `.env` (`engine/config.py`) and keeping the engine's secret key, the API address of Hyperliquid as "exfiltration" (a constant URL the
+  collector fetches bars from), the licence key download from the cloud, starting `tailscaled` / `cloudflared` (the
+  access modes) and setting the jsworker socket's permissions (`0660`). On numpy / numba it flags their test files
+  (e.g. a test string `/etc/shadow` in numpy's path checks). TA-Lib: no hits.
+- **Bandit**: no high-severity finding. The medium ones are SQL built as strings (table and column names come from
+  the engine's settings and are quoted; values are query parameters), `urlopen` (fixed https addresses or your own
+  `CLOUD_URL` / `CH_URL`), parsing the XML file list of Binance Vision (Python's parser guards against entity
+  expansion) and listening on all interfaces inside the container (published on `127.0.0.1` only).
+
+**What scans cannot prove.** They find what is *known* (CVEs, malware signatures, malicious-package lists) and what
+*looks* suspicious. No tool proves that code has no hidden behaviour. That is why the source is public, the network
+list above is complete, the containers have no privileges, and you can check it all yourself:
+
+```sh
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy image ghcr.io/kairocrafthq/charts-engine:latest
+docker save ghcr.io/kairocrafthq/charts-engine:latest -o engine.tar && \
+  docker run --rm -v "$PWD:/w" ghcr.io/google/osv-scanner scan image --archive /w/engine.tar
+mkdir fs && docker export "$(docker create ghcr.io/kairocrafthq/charts-engine:latest)" | tar -x -C fs && \
+  docker run --rm -v "$PWD/fs:/scan:ro" --entrypoint sh clamav/clamav:stable -c 'freshclam -q; clamscan -r -i /scan'
+```
+
+**Reporting a vulnerability**: privately, through the repository's *Security → Report a vulnerability* (GitHub's
+private reporting). Please do not open a public issue for it.
 
 ## Access from other devices
 
@@ -123,7 +292,8 @@ The other markets have the same tables in their own databases, each with its own
 
 ## Development
 
-Python 3.12+ (stdlib only) and Node 22+ for the engine; the backtester's packages are in
+Python 3.12+ and Node 22+. The engine itself uses only the standard library; the collector's CCXT and Yahoo plugins
+need the packages of `docker/engine-requirements.txt` / `engine-nodeps.txt`, the backtester those of
 `backtester/requirements.txt`.
 
 ```sh

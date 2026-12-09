@@ -36,6 +36,13 @@ services:
     volumes:
       - enginedata:/data
       - jsrun:/run/jsrun
+    # unprivileged and read-only: it writes only to its volume (/data) and /tmp
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    group_add: ["65534"]   # the script worker's socket (nogroup)
     restart: unless-stopped
 
   # user scripts (ChartScript) run here: no network, read-only, unprivileged

@@ -1,0 +1,14 @@
+# The engine image's Python packages (docker/engine.Dockerfile); the engine itself uses only the standard library.
+# Checked by .github/workflows/security.yml (GuardDog, OSV-Scanner, Trivy).
+#
+# the collector's CCXT plugin: its synchronous part (installed without its async dependencies: engine-nodeps.txt)
+requests>=2.32,<3
+certifi
+cryptography>=50,<51
+typing_extensions
+# the collector's Yahoo Finance plugin (unofficial, personal use)
+yfinance==1.8.0
+# versions with the fixes of known vulnerabilities (Trivy)
+urllib3>=2.8.0
+msgpack>=1.2.3
+setuptools>=84.1.0
