@@ -7,6 +7,8 @@ WORKDIR /app
 # (the async dependencies, aiohttp / uvloop / zlib-ng, have no wheels for this Python and are not used)
 RUN pip install --no-cache-dir --no-deps ccxt==4.5.97 \
  && pip install --no-cache-dir "requests>=2.32,<3" certifi "cryptography>=50,<51" typing_extensions
+# yfinance: the collector's Yahoo Finance plugin (engine/collector/plugins/yahoo.py; unofficial, personal use)
+RUN pip install --no-cache-dir --only-binary=:all: yfinance==1.8.0
 # Access from other devices (roadmap 25.13, engine/access.py): Tailscale (Funnel) and cloudflared, run by the engine
 ARG TARGETARCH=amd64
 ARG TAILSCALE_VERSION=1.106.4

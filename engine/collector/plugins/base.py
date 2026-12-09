@@ -84,6 +84,7 @@ class Plugin:
     rate = 2.0
     needs: tuple = ()
     page_minutes = 1000      # minutes per klines() request
+    recent_1m = 0            # seconds of 1m history the source keeps (0: all); older history from deep()
 
     def __init__(self):
         self.throttle = Throttle(self.rate)

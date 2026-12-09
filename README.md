@@ -9,8 +9,8 @@ It also runs what needs that history around the clock:
 - **Collector**: downloads Binance USDT-M futures history into your ClickHouse, and optionally COIN-M futures and the
   options BVOL volatility index. It uses Binance Vision's public archive, the REST API and the live streams, and stays
   within a share of your IP address's API limits. Other sources (1m bars, each in its own database and data source):
-  Bybit, OKX, Hyperliquid, any CCXT exchange, and with your own account Alpaca (US stocks) and Polygon / Massive
-  (stocks, forex, crypto).
+  Bybit, OKX, Hyperliquid, any CCXT exchange, Yahoo Finance through yfinance (unofficial, personal use only), and with
+  your own account Alpaca (US stocks) and Polygon / Massive (stocks, forex, crypto).
 - **Screener and strategy tester**: screens, backtests and parameter optimisation on the full history. They run in
   the backtester (numpy / numba / TA-Lib).
 - **Server-side alerts, 24/7**: price, drawing, indicator (including your own ChartScript indicators), watchlist,
@@ -118,7 +118,7 @@ The other markets have the same tables in their own databases, each with its own
 | Market | Database | Data source | Notes |
 |---|---|---|---|
 | COIN-M futures | `<CH_MARKET_DB>_cm` | `BINANCECM` (live: Binance COIN-M) | volume in contracts (100 USD for BTC, 10 USD for the others); `oi_usd` = contracts × size |
-| Source plugins | `<CH_MARKET_DB>_<id>` (bybit, okx, hyperliquid, ccxt, alpaca, polygon) | BYBIT, OKX, HYPERLIQUID, the CCXT exchange (KRAKEN …), ALPACA, POLYGON (no live) | 1m bars + 1h / 4h / 1D; funding for Bybit, OKX, Hyperliquid |
+| Source plugins | `<CH_MARKET_DB>_<id>` (bybit, okx, hyperliquid, ccxt, alpaca, polygon, yahoo) | BYBIT, OKX, HYPERLIQUID, the CCXT exchange (KRAKEN …), ALPACA, POLYGON, YAHOO (no live) | 1m bars + 1h / 4h / 1D; funding for Bybit, OKX, Hyperliquid |
 | Options | `<CH_MARKET_DB>_options` | `BVOL` (no live) | the BVOL index (BTCBVOLUSDT, ETHBVOLUSDT) as 1m bars of its per-second values, no volume; Vision only, a day behind |
 
 ## Development

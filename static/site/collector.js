@@ -20,6 +20,7 @@ export function collectorPanel(body, api) {
     ccxt: 'unified symbols of the exchange (BTC/USDT ETH/USD:USD …)',
     alpaca: 'US stocks (AAPL MSFT …); your Alpaca account\'s key: the iex feed is free',
     polygon: 'stocks (AAPL), forex (C:EURUSD), crypto (X:BTCUSD); your key; requests a minute = your plan\'s limit (free: 5)',
+    yahoo: 'Yahoo tickers: AAPL ^GSPC EURUSD=X GC=F BTC-USD',
   };
   const plugins = (s, info) => {
     const box = el('div', { 'data-testid': 'col-plugins' });
@@ -48,12 +49,13 @@ export function collectorPanel(body, api) {
       box.append(el('details', { class: 'col-plugin', 'data-plugin': pid, open: !!c.enabled },
         el('summary', {}, el('b', {}, P.name), ' ', plugState[pid]),
         el('div', { class: 'help' }, `History: ${cap.history || '–'} · live: ${cap.live === 'ws' ? 'websocket' : 'polled every minute'}${cap.funding ? ' · funding' : ''}`),
+        cap.unofficial ? el('div', { class: 'help', 'data-testid': `col-pl-${pid}-unofficial`, style: { color: '#f0b90b' } }, 'Unofficial: the yfinance library reads Yahoo\'s website, not a licensed API. Yahoo\'s terms allow personal use only; it may stop working or be rate-limited at any time.') : '',
         el('div', { class: 'form-grid' },
           el('label', {}, 'On'), el('label', {}, f.enabled, ' collect into ', el('code', {}, `<database>_${pid}`)),
           ...(f.exchange ? [el('label', {}, 'Exchange'), f.exchange] : []),
           ...(f.key ? [el('label', {}, 'API key'), el('div', {}, f.key, ' ', f.secret || '', ' ', f.feed || '', el('div', { class: 'help' }, 'Stored encrypted in the engine; your account with the vendor, its terms and data licence.'))] : []),
           ...(f.rate ? [el('label', {}, 'Requests / min'), f.rate] : []),
-          el('label', {}, 'Symbols'), el('div', {}, f.symbols, ' ', pid === 'ccxt' || pid === 'alpaca' || pid === 'polygon' ? '' : el('span', {}, 'or top ', f.top_n)),
+          el('label', {}, 'Symbols'), el('div', {}, f.symbols, ' ', ['ccxt', 'alpaca', 'polygon', 'yahoo'].includes(pid) ? '' : el('span', {}, 'or top ', f.top_n)),
           el('label', {}, 'History from'), el('div', {}, f.start, el('span', { class: 'help' }, ' empty: the collector\'s')),
           el('label', {}, 'Live'), el('label', {}, f.live, ' keep current')),
         save));

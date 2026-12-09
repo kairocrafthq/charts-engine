@@ -123,7 +123,7 @@ class Plugins(unittest.TestCase):
     def test_registry(self):
         from engine.collector import core
         from engine.collector.plugins import PLUGINS
-        self.assertEqual(sorted(PLUGINS), ["alpaca", "bybit", "ccxt", "hyperliquid", "okx", "polygon"])
+        self.assertEqual(sorted(PLUGINS), ["alpaca", "bybit", "ccxt", "hyperliquid", "okx", "polygon", "yahoo"])
         for pid in PLUGINS:   # each its own database, not a market of the main collector
             self.assertEqual(core._db(pid), core.settings()["database"] + "_" + pid)
             self.assertTrue(core.MARKETS[pid]["plugin"])
@@ -185,3 +185,35 @@ class Plugins(unittest.TestCase):
             core._plugin_settings({}, {"ccxt": {"enabled": True}})   # CCXT needs an exchange
         with self.assertRaises(ValueError):
             core._plugin_settings({}, {"alpaca": {"feed": "x"}})
+
+
+class YahooPlugin(unittest.TestCase):
+    """The Yahoo Finance plugin (yfinance): stored symbols, markets, 4h from 1h bars, DataFrames into bars."""
+
+    def test_symbols_and_markets(self):
+        from engine.collector.plugins import yahoo
+        self.assertEqual([yahoo.stored(x) for x in ("^GSPC", "EURUSD=X", "GC=F", "BTC-USD", "aapl")], ["GSPC", "EURUSD", "GC_F", "BTC_USD", "AAPL"])
+        self.assertEqual([yahoo.category_of(x) for x in ("AAPL", "EURUSD=X", "GC=F")], ["stock", "forex", "commodity"])
+        self.assertEqual(yahoo.category_of("BTC-USD", "CRYPTOCURRENCY"), "crypto")
+        P = yahoo.Yahoo()
+        P.setup({"symbols": ["EURUSD=X", "AAPL"]})
+        self.assertEqual((P.category("EURUSD"), P.category("AAPL")), ("forex", "stock"))
+        self.assertEqual(P.ticker({"symbols": ["EURUSD=X"]}, "EURUSD"), "EURUSD=X")
+
+    def test_4h_from_1h(self):
+        from engine.collector.plugins import yahoo
+        h = [yahoo.Bar(1796515200 + i * 3600, 10 + i, 12 + i, 9 + i, 11 + i, 1) for i in range(6)]   # 00:00 … 05:00 UTC
+        b = yahoo.to_4h(h)
+        self.assertEqual([x[0] for x in b], [1796515200, 1796515200 + 14400])
+        self.assertEqual(b[0][1:6], (10.0, 15.0, 9.0, 14.0, 4.0))
+
+    def test_frames(self):
+        try:
+            import pandas as pd
+        except ImportError:
+            self.skipTest("pandas (in the engine image) is not installed here")
+        from engine.collector.plugins import yahoo
+        idx = pd.DatetimeIndex(["2026-12-04 09:30", "2026-12-04 09:31"]).tz_localize("America/New_York")
+        df = pd.DataFrame({"Open": [1.0, float("nan")], "High": [2.0, 2.0], "Low": [0.5, 0.5], "Close": [1.5, 1.5], "Volume": [10, 0]}, index=idx)
+        self.assertEqual(yahoo.frame_bars(df), [(1796394600, 1.0, 2.0, 0.5, 1.5, 10.0, None, None)])   # the NaN row dropped
+        self.assertEqual(yahoo.frame_bars(df, daily=True)[0][0], 1796342400)                          # 2026-12-04 00:00 UTC

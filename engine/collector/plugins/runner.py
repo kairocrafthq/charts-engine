@@ -28,7 +28,8 @@ def stored_symbols(pid: str, cfg: dict) -> list[str]:
     """The symbols as stored (and in the data source): CCXT / Polygon tickers without their separators."""
     from .ccxtsrc import stored as ccxt_stored
     from .stocks import stored as poly_stored
-    f = {"ccxt": ccxt_stored, "polygon": poly_stored}.get(pid, lambda x: x)
+    from .yahoo import stored as yahoo_stored
+    f = {"ccxt": ccxt_stored, "polygon": poly_stored, "yahoo": yahoo_stored}.get(pid, lambda x: x)
     return [f(x) for x in cfg.get("symbols") or []]
 
 
@@ -65,7 +66,7 @@ def catch_up(pid: str, cfg: dict, sym: str, stop) -> int:
     start = last + 60 if last else max(_start_of(cfg), P.first(cfg, sym) // 60 * 60)
     agg_from = start
     if not last and "deep" in type(P).__dict__:   # the plugin keeps older candles on higher timeframes
-        first_1m = now - 4990 * 60
+        first_1m = now - P.recent_1m
         agg_from = -(-max(start, first_1m) // 86400) * 86400   # whole days from the 1m bars; the source's candles before
         for tf, table in (("1D", "backtest_1d_klines"), ("4h", "backtest_4h_klines"), ("1h", "backtest_1h_klines")):
             t, sec = start, {"1D": 86400, "4h": 14400, "1h": 3600}[tf]

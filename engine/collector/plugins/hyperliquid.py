@@ -27,6 +27,7 @@ def parse_candles(rows) -> list[Bar]:
 class Hyperliquid(Plugin):
     id, name, prefix, rate = "hyperliquid", "Hyperliquid", "HYPERLIQUID", 1.0
     page_minutes = 5000
+    recent_1m = 4990 * 60
 
     def capabilities(self):
         return {"klines": True, "funding": True, "live": "ws",
@@ -47,7 +48,7 @@ class Hyperliquid(Plugin):
 
     def klines(self, cfg, symbol, start, end):
         # only the newest 5,000 minutes exist: start inside them
-        start = max(start, int(time.time()) // 60 * 60 - 4990 * 60)
+        start = max(start, int(time.time()) // 60 * 60 - self.recent_1m)
         end = min(end, start + self.page_minutes * 60)
         return closed([b for b in self.candles(symbol, "1m", start, end) if start <= b[0] < end]) if end > start else []
 
