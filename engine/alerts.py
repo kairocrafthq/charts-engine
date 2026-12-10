@@ -587,6 +587,9 @@ def _run_screener_alerts(lst: list[dict]) -> int:
             total += _finish(a, [], a["last_bar"], True, a["message"] or _default_message(a), a["symbol"],
                              {"reason": "the saved screen was deleted"})
             continue
+        sec = market.TIMEFRAMES.get(sc["spec"].get("tf") or "", 0)
+        if a["last_bar"] and sec and time.time() < a["last_bar"] + 2 * sec:
+            continue   # no newer bar can have closed yet: no screen run (the backtester is shared with backtests)
         try:
             res = screener.run(a["user_id"], sc["spec"], timeout=60)
         except Exception as e:
@@ -633,9 +636,11 @@ def _run_strategy_alerts(lst: list[dict]) -> int:
             continue
         strategy = stg["spec"]["strategy"]
         sig = _strategy_sig(strategy)
-        if sig != sp.get("sig") or a["tf"] != strategy["tf"]:   # the strategy was edited: start again from now
+        # the strategy was edited (the signature is the whole strategy, its timeframe too): start again from now. Not
+        # on the alert's own tf: the cloud keeps the one it was made with, so comparing it reset the alert every pass
+        if sig != sp.get("sig"):
             sp = {**sp, "sig": sig, "started": int(now), "state": {}}
-            a = {**a, "tf": strategy["tf"]}
+        a = {**a, "tf": strategy["tf"]}
         sp = {**sp, "name": stg["name"]}
         try:
             src = screener._source(sp["symbols"][0].rpartition(":")[0])
@@ -697,6 +702,9 @@ def _run_strategy_alerts(lst: list[dict]) -> int:
 WATCHLIST_MAX = 300   # symbols evaluated per watchlist alert
 
 
+_wl_polled: dict = {}   # (alert id, symbol) -> when its bars were last fetched
+
+
 def _run_watchlist_alerts(lst: list[dict]) -> int:
     """Watchlist alerts: the alert's indicator condition on every symbol of the watchlist, each symbol
     with its own last bar / last fire (spec.state); one event and one notification per symbol and bar."""
@@ -710,7 +718,15 @@ def _run_watchlist_alerts(lst: list[dict]) -> int:
             continue
         sec = market.TIMEFRAMES[tf]
         state, fires, gone = dict(sp.get("state") or {}), [], False
+        # each symbol at most every sec / 10 (20 s on 1m, 90 s on 15m, 2 min from 20m up): a large list on a long
+        # timeframe does not spend the exchange's rate limit (shared with the chart and the collector) every 20 s
+        every = min(120, max(20, sec / 10))
+        if len(_wl_polled) > 20000:   # deleted alerts' entries
+            _wl_polled.clear()
         for sym in [x for x in wl["symbols"] if not x.startswith("###")][:WATCHLIST_MAX]:   # not the section headers
+            if time.time() - _wl_polled.get((a["id"], sym), 0) < every:
+                continue
+            _wl_polled[(a["id"], sym)] = time.time()
             last_bar, last_fired = (state.get(sym) or [a["last_bar"], -1])[:2]
             need = int((time.time() - last_bar) / sec) + 2 if last_bar else 2
             try:

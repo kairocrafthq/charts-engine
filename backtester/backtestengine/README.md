@@ -72,7 +72,7 @@ Key format, as in the Node engine: `<name>[_<field>](<params>)`, e.g. `rsi(14)`,
   order of float operations, for the rest.
 - **Rounding:** RSI (also inside stochRSI) and MFI are rounded to 2 decimals, because the Node engine rounds them.
 - **Standard definitions:** where the `technicalindicators` library deviated from the standard definition, both
-  engines use the standard one: TradingView supertrend, LazyBear wavetrend, TA-Lib MFI, the true high / low in
+  engines use the standard one: the standard Supertrend, LazyBear wavetrend, TA-Lib MFI, the true high / low in
   stochRSI.
 - **Missing values:** before an indicator has a value it is NaN, and every comparison with NaN is false.
 - **OBV:** cumulative from the first candle, so its level depends on where the series starts. Use it relative to

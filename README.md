@@ -86,7 +86,8 @@ run: turn on *Start Docker Desktop when you sign in* in its settings.
 ### Linux
 
 1. Install Docker Engine (Ubuntu, Debian, Fedora …: [docs.docker.com/engine/install](https://docs.docker.com/engine/install/)).
-2. Let your user run Docker without `sudo` (log out and in afterwards), or run the installer with `sudo`:
+2. Let your user run Docker without `sudo` (log out and in afterwards; with `sudo sh install.sh` the files would go
+   to root's home folder, `/root/kairocraft-engine`):
 
    ```sh
    sudo usermod -aG docker "$USER"
@@ -142,7 +143,7 @@ The same images and hardening, without the installer.
 The release's `kairocraft-engine-<version>.tar.gz` has the compose files with every image pinned by its digest:
 
 ```sh
-V=0.9.0   # a release
+V=<version>   # a release, e.g. 0.9.0
 curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/download/v$V/kairocraft-engine-$V.tar.gz
 gh attestation verify kairocraft-engine-$V.tar.gz --repo kairocrafthq/charts-engine
 tar -xzf kairocraft-engine-$V.tar.gz && cd kairocraft-engine
@@ -365,18 +366,26 @@ everything it publishes can be checked:
   `apt-get upgrade` (the base image's digest carries Debian's fixes):
 
   ```sh
-  git clone https://github.com/kairocrafthq/charts-engine && cd charts-engine && git checkout v<version>
+  V=<version>   # e.g. 0.9.0
+  git clone https://github.com/kairocrafthq/charts-engine && cd charts-engine && git checkout v$V
   docker buildx create --name repro --driver docker-container
   export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+  # the same options as the release workflow (.github/workflows/images.yml): its labels, no BuildKit attestations,
+  # an image (Docker media types) with the timestamps rewritten
   docker buildx build --builder repro --platform linux/amd64 -f docker/engine.Dockerfile \
-    --build-arg SOURCE_DATE_EPOCH --output type=oci,dest=engine.tar,rewrite-timestamp=true \
-    --metadata-file engine.json .
+    --build-arg SOURCE_DATE_EPOCH --provenance=false --sbom=false \
+    --label org.opencontainers.image.source=https://github.com/kairocrafthq/charts-engine \
+    --label org.opencontainers.image.revision=$(git rev-parse HEAD) \
+    --label org.opencontainers.image.version=$V --label org.opencontainers.image.licenses=Elastic-2.0 \
+    --output type=docker,dest=engine.tar,rewrite-timestamp=true --metadata-file engine.json .
   grep containerimage.digest engine.json
-  docker buildx imagetools inspect ghcr.io/kairocrafthq/charts-engine:<version>   # the linux/amd64 digest: the same
+  docker buildx imagetools inspect ghcr.io/kairocrafthq/charts-engine:$V   # its linux/amd64 manifest: the same digest
   ```
 
-**Hardening** (the defaults of `deploy/docker-compose.yml` and the commands above): every container runs as an
-unprivileged user, with a read-only file system, no Linux capabilities and `no-new-privileges`; the engine writes
+**Hardening** (the defaults of `deploy/docker-compose.yml` and the commands above): the engine's three
+containers (engine, jsworker, backtester) run as an unprivileged user, with a read-only file system, no Linux
+capabilities and `no-new-privileges` (the optional ClickHouse, Caddy, Tailscale and Cloudflare containers run as their
+images ship them); the engine writes
 only to its volume and `/tmp`; the jsworker has no network; pip and npm are removed from the images (not needed to
 run). The passwords and API keys you enter are encrypted with Fernet (`engine/secretbox.py`) with `SECRET_KEY`,
 which is kept in `.env`, not in the data volume: a copy of the volume alone does not reveal them. Give the

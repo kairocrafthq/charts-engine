@@ -27,6 +27,7 @@ def alert(state=None):
 
 class WatchlistAlerts(unittest.TestCase):
     def run_pass(self, a):
+        alerts._wl_polled.clear()   # each pass as a later one (the per-symbol polling interval has passed)
         calls = []
         wl = [{"id": "L", "name": "Majors", "symbols": list(BARS)}]
         plots = lambda al, rows: {"v": [r[4] for r in rows]}   # the "indicator" is the close
@@ -62,6 +63,20 @@ class WatchlistAlerts(unittest.TestCase):
                 mock.patch.object(alerts, "_finish", lambda *x: calls.append(x) or 0):
             alerts._run_watchlist_alerts([alert()])
         self.assertTrue(calls[0][3])
+
+
+class Throttle(unittest.TestCase):
+    def test_symbols_not_polled_again_within_the_interval(self):
+        polled = []
+        wl = [{"id": "L", "name": "Majors", "symbols": ["BINANCE:A", "BINANCE:B"]}]
+        a = {"id": "w1", "user_id": "u", "tf": "1h", "last_bar": 0, "message": "", "symbol": "",
+             "spec": {"watchlist_id": "L", "ind": {}, "state": {}}}
+        alerts._wl_polled.clear()
+        with mock.patch.object(alerts.store, "list_watchlists", lambda uid: wl), \
+                mock.patch.object(alerts.market, "recent_bars", lambda s, tf, n: polled.append(s) or []):
+            alerts._run_watchlist_alerts([a])
+            alerts._run_watchlist_alerts([a])   # 20 s later in real life: within 1h's 2 minutes
+        self.assertEqual(polled, ["BINANCE:A", "BINANCE:B"])
 
 
 if __name__ == "__main__":

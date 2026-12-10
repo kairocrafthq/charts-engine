@@ -139,16 +139,19 @@ def _fetch(src, tf, frm, to=None, symbol=None):
                      f'AND {T} >= toDateTime({{he:UInt32}})')
     B = _bucket(tf, 'ts')
     src_sql = " UNION ALL ".join(parts)
-    if len(parts) > 1 and ntf == '1m':
-        # a 1m history table can itself include the recent rows (a view of history + recent, e.g. klines_1m_all):
-        # one row per minute, so a minute present in both is not counted twice (volume)
-        src_sql = (f'SELECT s, ts, any(o) AS o, any(h) AS h, any(l) AS l, any(c) AS c, any(v) AS v, max(te) AS te '
-                   f'FROM ({src_sql}) GROUP BY s, ts')
+    # one row per bar: a table can hold a bar twice (the collector's ReplacingMergeTree tables before their merge: it
+    # re-inserts the forming 1h / 4h / 1D bars every minute; a history view that includes the recent rows), which
+    # would count its volume twice. Of the copies the fullest one (the most volume) wins.
+    # (renamed first: an alias equal to a column name would put max(v) inside argMax(o, v))
+    src_sql = (f'SELECT s, ts, argMax(_o, _v) AS o, max(_h) AS h, min(_l) AS l, argMax(_c, _v) AS c, max(_v) AS v, '
+               f'max(_te) AS te FROM (SELECT s, ts, o AS _o, h AS _h, l AS _l, c AS _c, v AS _v, te AS _te '
+               f'FROM ({src_sql})) GROUP BY s, ts')
     sql = (f'SELECT s, toUInt32({B}) AS b, argMin(o, ts), max(h), min(l), argMax(c, ts), sum(v), max(te) '
            f'FROM ({src_sql}) GROUP BY s, b ORDER BY s, b')
     rows = src.query(sql, params)
     out = {}
     sec = TF_SEC[tf]
+    now = time.time()
     i = 0
     while i < len(rows):
         j = i
@@ -156,7 +159,9 @@ def _fetch(src, tf, frm, to=None, symbol=None):
         while j < len(rows) and rows[j][0] == s:
             j += 1
         a = np.array([r[1:] for r in rows[i:j]], dtype=np.float64)
-        closed = a[:, 6] >= a[:, 0] + sec
+        # closed bars only: their 1m data reaches the bar's end, and the bar has ended (a native 1h / 4h / 1D table
+        # holds the forming bar, re-aggregated every minute by the collector)
+        closed = (a[:, 6] >= a[:, 0] + sec) & (a[:, 0] + sec <= now)
         a = a[closed]
         if len(a):
             out[s] = (a[:, 0].astype(np.int64) * 1000, a[:, 1], a[:, 2], a[:, 3], a[:, 4], a[:, 5])

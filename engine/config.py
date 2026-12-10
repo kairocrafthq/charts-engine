@@ -34,7 +34,7 @@ CLOUD_URL = os.environ.get("CLOUD_URL", "").rstrip("/")
 # the cloud's address in the browser (the setup page's "Sign in with your account"); default CLOUD_URL
 CLOUD_PUBLIC_URL = (os.environ.get("CLOUD_PUBLIC_URL", "").strip() or CLOUD_URL).rstrip("/")
 ENGINE_KEY = os.environ.get("ENGINE_KEY", "").strip()                   # else paired from the setup page
-SETUP_TOKEN = os.environ.get("SETUP_TOKEN", "").strip()                 # the setup page pairs only with it
+SETUP_TOKEN = os.environ.get("SETUP_TOKEN", "").strip()                 # pairing takes it (else ensure_setup_token())
 ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 ENGINE_DATA_DIR = Path(os.environ.get("ENGINE_DATA_DIR", str(ROOT / "engine-data")))
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "").lower() in ("1", "true", "yes")
@@ -53,3 +53,27 @@ LICENCE_RENEW_MIN = float(os.environ.get("LICENCE_RENEW_MIN", "60"))
 API_VERSION = 1   # bumped on a breaking change between the UI and the User Engine
 
 STATIC_DIR = ROOT / "static"
+
+
+def ensure_setup_token() -> str:
+    """Pairing an unpaired engine always needs the setup token: SETUP_TOKEN, else one made at the first start and kept
+    in ENGINE_DATA_DIR/setup-token (0600). Without it, anyone who reaches a fresh engine could pair it to their account."""
+    global SETUP_TOKEN
+    if SETUP_TOKEN:
+        return SETUP_TOKEN
+    import secrets
+    p = ENGINE_DATA_DIR / "setup-token"
+    try:
+        SETUP_TOKEN = p.read_text().strip()
+    except FileNotFoundError:
+        pass
+    if not SETUP_TOKEN:
+        tok = secrets.token_urlsafe(24)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, tok.encode())
+        finally:
+            os.close(fd)
+        SETUP_TOKEN = tok
+    return SETUP_TOKEN

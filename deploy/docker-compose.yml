@@ -22,7 +22,10 @@ services:
       PORT: 8080
       CLOUD_URL: ${CLOUD_URL:-https://api.charts.kairocraft.io}
       ENGINE_KEY: ${ENGINE_KEY:-}
-      SETUP_TOKEN: ${SETUP_TOKEN:-}   # the setup page pairs only with it (the installer prints the link)
+      SETUP_TOKEN: ${SETUP_TOKEN:-}   # pairing needs it (the installer prints the link; else made in /data/setup-token)
+      # behind the caddy profile, a tunnel or Tailscale Serve: the client's address from X-Forwarded-For (one proxy),
+      # so the setup page's rate limit is per client, not one for everyone
+      TRUST_PROXY: ${TRUST_PROXY:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://charts.kairocraft.io}
       CLOUD_PUBLIC_URL: ${CLOUD_PUBLIC_URL:-https://charts.kairocraft.io}   # the setup page's sign-in (its settings)
       BACKTESTER_URL: http://backtester:8090
@@ -120,6 +123,7 @@ services:
       TS_STATE_DIR: /var/lib/tailscale
       TS_SERVE_CONFIG: /config/serve.json
       TS_USERSPACE: "true"
+      TS_NO_LOGS_NO_SUPPORT: "true"   # no logs to Tailscale (log.tailscale.io)
     volumes:
       - tsstate:/var/lib/tailscale
       - ./tailscale-serve.json:/config/serve.json:ro

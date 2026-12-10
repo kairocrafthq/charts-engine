@@ -48,6 +48,25 @@ def _auth_rate(ip: str, sub: str) -> None:
         _AUTH_HITS[(ip, sub)] = hits
 
 
+_BAD_TOKENS: dict = {}
+BAD_TOKEN_LIMIT = 60   # refused bearer tokens per address in 5 minutes before it is answered 429
+
+
+def _bad_token(ip: str, count: bool) -> None:
+    """Refused bearer tokens per address: guessing or replaying tokens gets slowed down (429)."""
+    now = time.time()
+    with _AUTH_LOCK:
+        if len(_BAD_TOKENS) > 10000:
+            _BAD_TOKENS.clear()
+        hits = [t for t in _BAD_TOKENS.get(ip, []) if now - t < 300]
+        if len(hits) >= BAD_TOKEN_LIMIT:
+            _BAD_TOKENS[ip] = hits
+            raise HttpError(429, "Too many refused sign-in tokens, try again in a few minutes")
+        if count:
+            hits.append(now)
+        _BAD_TOKENS[ip] = hits
+
+
 def _symbol(v) -> str:
     s = (v or "").strip()
     if ":" not in s and s:
@@ -59,7 +78,7 @@ def _symbol(v) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "UserEngine/1.0"
+    server_version = "UserEngine"
     protocol_version = "HTTP/1.1"
 
     # ------------------------------------------------------------------ plumbing
@@ -105,8 +124,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
 
     def _user(self):
-        user = tokens.user_from_bearer(self.headers)
+        ip = self._ip()
+        _bad_token(ip, False)
+        try:
+            user = tokens.user_from_bearer(self.headers)
+        except tokens.KeysUnavailable as e:
+            raise HttpError(503, str(e)) from None
         if not user:
+            _bad_token(ip, bool(self.headers.get("Authorization")))
             raise HttpError(401, "Login required")
         return user
 
@@ -224,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
         if own and not engine_owner and parts[:2] != ["engine", "status"]:
             raise HttpError(403, "This User Engine belongs to another account")
         if route == "engine":
-            return self._engine(method, parts[1:], uid)
+            return self._engine(method, parts[1:], uid, bool(own))
         lic = licence.status()   # no valid licence: only pairing and the status (no grace)
         if not lic["ok"]:
             raise HttpError(403, lic["error"])
@@ -317,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
         if sub == ["pair"] and method == "POST":
             _auth_rate(self._ip(), "setup")
             b = self._body()
-            if config.SETUP_TOKEN and not hmac.compare_digest(str(b.get("token") or ""), config.SETUP_TOKEN):
+            if not hmac.compare_digest(str(b.get("token") or ""), config.ensure_setup_token()):
                 raise HttpError(403, "Open the setup link the installer printed (it carries the setup token)")
             try:
                 cloudrpc.pair_code(str(b.get("code") or ""), str(b.get("name") or "").strip()[:60])
@@ -330,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(setup_status())
         raise HttpError(404, "Not found")
 
-    def _engine(self, method: str, sub: list[str], uid: str):
+    def _engine(self, method: str, sub: list[str], uid: str, owned: bool = True):
         """The engine's link to the cloud, for the app's User Engine dialog."""
         if sub == ["status"] and method == "GET":
             st = cloudrpc.status()
@@ -339,8 +364,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({**st, "users": st["users"] if mine else [], "mine": mine,
                                "licence": lic if mine else {"ok": lic["ok"]}})
         if sub == ["pair"] and method == "POST":
+            b = self._body()
+            if not owned:   # an unpaired engine: only with its setup token (the installer printed it), as /setup
+                _auth_rate(self._ip(), "setup")
+                if not hmac.compare_digest(str(b.get("setup_token") or ""), config.ensure_setup_token()):
+                    raise HttpError(403, "Pairing this engine needs its setup token (in the setup link the installer "
+                                         "printed, or ENGINE_DATA_DIR/setup-token)")
             try:
-                users = cloudrpc.pair(uid, str(self._body().get("key") or "").strip())
+                users = cloudrpc.pair(uid, str(b.get("key") or "").strip())
             except PermissionError as e:
                 raise HttpError(403, str(e))
             except cloudrpc.RPCError as e:
@@ -447,7 +478,7 @@ def setup_status() -> dict:
     lic = licence.status()
     out = {**version_info(), "cloud_url": config.CLOUD_URL, "cloud_public_url": config.CLOUD_PUBLIC_URL,
            "engine_id": lic.get("engine_id") or "", "paired": bool(st["paired"] and st["users"]),
-           "setup_token": bool(config.SETUP_TOKEN),
+           "setup_token": True,   # always needed to pair (config.ensure_setup_token)
            "env_key": bool(st.get("env")), "cloud_error": st.get("error") or "",
            "licence": {k: lic.get(k) for k in ("ok", "plan", "exp", "error")}}
     try:
@@ -465,11 +496,16 @@ def main():
         secretbox.migrate()
     except Exception as e:   # noqa: BLE001
         print(f"User Engine: could not re-encrypt the stored secrets: {e}", file=sys.stderr)
+    try:   # the engine's key out of plain text (an older engine)
+        cloudrpc.seal_key()
+    except Exception as e:   # noqa: BLE001
+        print(f"User Engine: could not encrypt the engine key: {e}", file=sys.stderr)
     datasources.bootstrap_default()   # the data sources, the screener's caches
     screener.warm_up()
+    token = config.ensure_setup_token()
     if not cloudrpc.ready():
-        print("User Engine: not paired yet (open /setup on this engine's address with a pairing code from the app, "
-              "or ENGINE_KEY): it serves nothing until then", file=sys.stderr)
+        print("User Engine: not paired yet: it serves nothing until then. Open <this engine's address>/setup?token="
+              f"{token} and enter a pairing code from the app (or set ENGINE_KEY)", file=sys.stderr)
     # the loops read the users' definitions from the cloud and write their results back (engine/cloudrpc.py)
     alerts.start_engine()
     paper.start_engine()

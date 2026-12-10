@@ -12,27 +12,50 @@ from .user import User
 
 _lock = threading.Lock()
 _jwks = {"keys": {}, "at": 0.0, "tried": 0.0}
+_fetched = threading.Event()   # set after each fetch: requests without keys wait for the one fetching them
 _verified: dict[str, tuple[float, User]] = {}
 
 
+class KeysUnavailable(Exception):
+    """The cloud's public keys could not be fetched: no token can be checked (not the token's fault)."""
+
+
 def _keys(refresh: bool = False) -> dict:
+    """The cloud's public keys (cached 10 minutes). One request fetches them at a time, outside the lock: a slow cloud
+    holds up only the requests that have no keys yet, not every signed-in request."""
     with _lock:
         stale = time.time() - _jwks["at"] > 600
-        if (refresh or stale) and time.time() - _jwks["tried"] > 30:
+        fetch = (refresh or stale) and time.time() - _jwks["tried"] > 30
+        if fetch:
             _jwks["tried"] = time.time()
-            if not config.CLOUD_URL:
-                raise jwt.JWTError("CLOUD_URL is not set")
-            try:
-                with urllib.request.urlopen(config.CLOUD_URL + "/api/auth/jwks", timeout=10) as r:
-                    _jwks["keys"] = jwt.keys_from_jwks(json.loads(r.read()))
-                    _jwks["at"] = time.time()
-            except Exception as e:
-                if not _jwks["keys"]:
-                    raise jwt.JWTError(f"The cloud's keys are not reachable: {e}") from None
-        return _jwks["keys"]
+            _fetched.clear()
+        keys = _jwks["keys"]
+    if not fetch:
+        if not keys:
+            _fetched.wait(12)
+            keys = _jwks["keys"]
+        if not keys:
+            raise KeysUnavailable("The cloud's keys are not reachable")
+        return keys
+    try:
+        if not config.CLOUD_URL:
+            raise KeysUnavailable("CLOUD_URL is not set")
+        with urllib.request.urlopen(config.CLOUD_URL + "/api/auth/jwks", timeout=10) as r:
+            got = jwt.keys_from_jwks(json.loads(r.read()))
+        with _lock:
+            _jwks["keys"], _jwks["at"] = got, time.time()
+        return got
+    except Exception as e:   # noqa: BLE001
+        if not keys:
+            raise KeysUnavailable(f"The cloud's keys are not reachable: {e}") from None
+        return keys
+    finally:
+        _fetched.set()
 
 
 def user_from_bearer(headers) -> User | None:
+    """The user of a valid bearer token; None without one or for a refused token. KeysUnavailable when the cloud's
+    keys cannot be fetched."""
     h = headers.get("Authorization") or ""
     if not h.lower().startswith("bearer "):
         return None

@@ -201,8 +201,9 @@ def _tailscale(s: dict) -> None:
     """tailscaled running, logged in, Serve (tailnet only) on the engine's port; the ts.net address read back."""
     d = _ts_dir()
     if "tailscaled" not in _procs or _procs["tailscaled"].poll() is not None:
-        _spawn("tailscaled", [_bin("tailscaled"), "--tun=userspace-networking", f"--statedir={d}",
-                              f"--socket={d / 'tailscaled.sock'}"])
+        # --no-logs-no-support: no logs to Tailscale (log.tailscale.io); the engine sends nothing but what README lists
+        _spawn("tailscaled", [_bin("tailscaled"), "--tun=userspace-networking", "--no-logs-no-support",
+                              f"--statedir={d}", f"--socket={d / 'tailscaled.sock'}"])
         for _ in range(30):
             if (d / "tailscaled.sock").exists():
                 break

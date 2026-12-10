@@ -13,6 +13,7 @@ Here the decorated functions have no body: the decorator calls the cloud's funct
 """
 import functools
 import hashlib
+import http.client
 import json
 import sys
 import time
@@ -46,9 +47,34 @@ def engine_key() -> str:
     if config.ENGINE_KEY:
         return config.ENGINE_KEY
     from . import localstore
-    # the table also holds the licence token (id "licence"): the key's row by its id
-    row = next((r for r in localstore.rows("engine") if r.get("id") == "key"), None)
-    return (row or {}).get("key") or ""
+    # the table also holds the licence token (id "licence"): the key's row by its id. The key is kept encrypted with
+    # SECRET_KEY (engine/secretbox.py, like the other secrets): a copy of the data volume alone does not reveal it
+    row = next((r for r in localstore.rows("engine") if r.get("id") == "key"), None) or {}
+    if row.get("key_enc"):
+        from . import secretbox
+        try:
+            return secretbox.decrypt(row["key_enc"])
+        except secretbox.SecretError:
+            return ""   # SECRET_KEY changed: pair it again
+    return row.get("key") or ""   # an engine from before (seal_key() encrypts it at the start)
+
+
+def _key_row(key: str) -> dict:
+    from . import secretbox
+    try:
+        return {"id": "key", "key_enc": secretbox.encrypt(key), "updated_at": time.time()}
+    except secretbox.SecretError:   # no SECRET_KEY (its page warns): as before, in the volume
+        return {"id": "key", "key": key, "updated_at": time.time()}
+
+
+def seal_key() -> None:
+    """At the start: a key kept in plain text (an older engine) is encrypted with SECRET_KEY."""
+    from . import localstore
+    row = next((r for r in localstore.rows("engine") if r.get("id") == "key"), None) or {}
+    if row.get("key") and not row.get("key_enc"):
+        new = _key_row(row["key"])
+        if "key_enc" in new:
+            localstore.upsert("engine", [new])
 
 
 _refused: dict[str, float] = {}   # key -> until when the loops pause (the cloud refused it: revoked)
@@ -107,6 +133,11 @@ def _call_cloud(name: str, args: list, kwargs: dict, key: str | None = None):
     except (urllib.error.URLError, OSError) as e:
         _refused[key] = max(_refused.get(key, 0), time.time() + 30)   # the cloud is down: try again in a while
         raise RPCError(f"cloud not reachable ({name}): {getattr(e, 'reason', e)}") from None
+    except (ValueError, http.client.HTTPException) as e:   # not JSON (a proxy's page), a cut-off answer: an outage
+        _refused[key] = max(_refused.get(key, 0), time.time() + 30)
+        raise RPCError(f"cloud {name}: a broken answer ({type(e).__name__})") from None
+    if not isinstance(out, dict):
+        raise RPCError(f"cloud {name}: a broken answer")
     if out.get("lic") and name != "licence.renew":
         from . import licence
         licence.note_state(out["lic"])
@@ -149,8 +180,10 @@ def pair(user_id: str, key: str) -> list[str]:
     if cur:
         try:
             owners = _call_cloud("cloudrpc.whoami", [], {}, cur)
-        except RPCError:
-            owners = []   # revoked: anyone of the engine's users may pair it again
+        except RPCError as e:
+            if not e.refused:   # an outage: the engine keeps its owners (never "unpaired" because of an error)
+                raise
+            owners = []   # revoked (the cloud's signed refusal): its account may pair it again
         if owners and user_id not in owners:
             raise PermissionError("This engine is paired with another account")
     users = _call_cloud("cloudrpc.whoami", [], {}, key)
@@ -172,9 +205,9 @@ def pair_code(code: str, name: str = "") -> list[str]:
         try:
             owners = _call_cloud("cloudrpc.whoami", [], {}, cur)
         except RPCError as e:
-            if "not reachable" in str(e):
+            if not e.refused:   # an outage (no connection, a 5xx, a proxy's 403): not a revoked key
                 raise
-            owners = []   # revoked
+            owners = []   # revoked (the cloud's signed refusal)
         if owners:
             raise PermissionError("This engine is already paired; revoke its key in the app to pair it again")
     body = json.dumps({"code": code, "name": name}).encode()
@@ -196,7 +229,8 @@ def pair_code(code: str, name: str = "") -> list[str]:
 
 def _keep(key: str, users: list[str]) -> list[str]:
     from . import localstore
-    localstore.upsert("engine", [{"id": "key", "key": key, "updated_at": time.time()}])
+    localstore.upsert("engine", [_key_row(key)])
+    _remember(key, users)
     _refused.pop(key, None)
     _status.update(at=time.time(), key=key, value={"paired": True, "users": users, "env": False})
     from . import licence
@@ -217,16 +251,36 @@ def status(fresh: bool = False) -> dict:
         return _status["value"]
     try:
         v = {"paired": True, "users": _call_cloud("cloudrpc.whoami", [], {}, key), "env": bool(config.ENGINE_KEY)}
+        _remember(key, v["users"])
     except RPCError as e:
-        v = {"paired": True, "users": [], "env": bool(config.ENGINE_KEY), "error": str(e)}
-        if "not reachable" in str(e) and _status["key"] == key and _status["value"] and _status["value"]["users"]:
-            v = _status["value"]   # the cloud is down for a moment: keep who the engine belongs to
+        # Only the cloud's signed refusal (a revoked key) leaves the engine without owners. Any other error (no
+        # connection, a 5xx, a proxy's or CDN's 403) keeps who it belongs to: the last answer, kept on disk
+        # across restarts; never "unpaired" (which would let any signed-in user use and re-pair it).
+        known = _status["value"]["users"] if _status["key"] == key and _status["value"] else _remembered(key)
+        v = {"paired": True, "users": [] if e.refused else list(known or []), "env": bool(config.ENGINE_KEY),
+             "error": str(e)}
+        if not e.refused and not known:
+            v["unknown"] = True   # paired, its owners not known yet: owners() refuses everyone meanwhile
     _status.update(at=time.time(), key=key, value=v)
     return v
+
+
+def _remembered(key: str) -> list[str]:
+    from . import localstore
+    row = next((r for r in localstore.rows("engine") if r.get("id") == "owners"), None) or {}
+    return list(row.get("users") or []) if row.get("key_hash") == hash_key(key) else []
+
+
+def _remember(key: str, users: list[str]) -> None:
+    if users and users != _remembered(key):
+        from . import localstore
+        localstore.upsert("engine", [{"id": "owners", "key_hash": hash_key(key), "users": users, "updated_at": time.time()}])
 
 
 def owners() -> list[str] | None:
     """The users this engine serves (its account), None while it is not paired (any signed-in user of the cloud may
     use it then, to pair it)."""
     st = status()
+    if st.get("unknown"):
+        return [""]   # paired, the cloud not reachable and its owners never seen: nobody (not "anyone")
     return st["users"] or None

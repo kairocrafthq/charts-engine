@@ -57,6 +57,11 @@ def _costs(props: dict) -> dict:
     return {"fee": props["fee"] / 100, "slip": props["slip"] / 100, "stop_slip": props["stop_slip"] / 100}
 
 
+# fills made on the account whose pass was not recorded yet (record_step failed: an outage): (paper id, run, symbol,
+# entry time, "open" | "close") -> the account position. The next pass finds them and does not fill again.
+_filled: dict = {}
+
+
 def step(p: dict, uid: str) -> None:
     src = datasources.by_prefix(p["source"])
     if not src:
@@ -84,10 +89,15 @@ def step(p: dict, uid: str) -> None:
         return max(0.0, a["balance"] if a else 0.0) * props["size"] / 100
 
     def open_on_account(key: str, side: int, px: float, entry_ts: int) -> dict:
+        done = _filled.get((p["id"], p["run"], key, entry_ts, "open"))
+        if done:   # filled in a pass whose record_step failed: not filled twice
+            return done
         usd = size_at(entry_ts)
         try:
             qty = trading.strategy_open(uid, aid, key, side, usd, lev, px, tag)
-            return {"entry_ts": entry_ts, "side": side, "qty": qty, "usd": usd}
+            acct = {"entry_ts": entry_ts, "side": side, "qty": qty, "usd": usd}
+            _filled[(p["id"], p["run"], key, entry_ts, "open")] = acct
+            return acct
         except trading.TradeError as e:
             events.append(f"Skipped {'long' if side > 0 else 'short'} {key} on {acc['name']}: {e}")
             return {"entry_ts": entry_ts, "side": side, "qty": 0, "usd": 0, "error": str(e)}
@@ -104,8 +114,9 @@ def step(p: dict, uid: str) -> None:
         acct = (state.get(name) or {}).get("acct")
         if not acct or acct.get("entry_ts") != t["entry_ts"]:
             acct = open_on_account(key, t["side"], t["entry_px"], t["entry_ts"])
-        if acct.get("qty"):
+        if acct.get("qty") and (p["id"], p["run"], key, t["entry_ts"], "close") not in _filled:
             trading.strategy_close(uid, aid, key, acct["side"], acct["qty"], t["exit_px"], tag, t.get("reason") or "close")
+            _filled[(p["id"], p["run"], key, t["entry_ts"], "close")] = acct
         sz = acct.get("usd") or 0.0
         net = t["ret"] * sz
         new_trades.append({"user_id": uid, "paper_id": p["id"], "run": p["run"], "symbol": key, "side": t["side"],
@@ -148,7 +159,9 @@ def step(p: dict, uid: str) -> None:
     msg = ""
     if events:
         msg = "\n".join(events[:20]) + (f"\n… and {len(events) - 20} more" if len(events) > 20 else "")
-    record_step(uid, p["id"], p["updated_ms"], new_state, new_trades, msg)
+    if record_step(uid, p["id"], p["updated_ms"], new_state, new_trades, msg):
+        for k in [k for k in _filled if k[0] == p["id"]]:   # recorded: the state on the cloud has them now
+            _filled.pop(k, None)
 
 
 @user_fn

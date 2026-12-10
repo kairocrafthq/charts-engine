@@ -115,9 +115,26 @@ def sign(secret: bytes, msg: bytes) -> bytes:
     return R + int.to_bytes(s, 32, "little")
 
 
+try:   # the engine's image has cryptography: its Ed25519 is ~1000x faster (a flood of forged tokens costs no CPU)
+    from cryptography.exceptions import InvalidSignature as _InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as _Ed25519PublicKey
+except ImportError:   # pragma: no cover
+    _Ed25519PublicKey = None
+
+
 def verify(public: bytes, msg: bytes, signature: bytes) -> bool:
     if len(public) != 32 or len(signature) != 64:
         return False
+    if _Ed25519PublicKey is not None:
+        try:
+            _Ed25519PublicKey.from_public_bytes(public).verify(signature, msg)
+            return True
+        except (_InvalidSignature, ValueError):
+            return False
+    return _verify_py(public, msg, signature)
+
+
+def _verify_py(public: bytes, msg: bytes, signature: bytes) -> bool:
     A = _decompress(public)
     R = _decompress(signature[:32])
     if not A or not R:

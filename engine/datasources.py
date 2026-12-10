@@ -221,14 +221,16 @@ def _url(url: str) -> str:
 
 
 def _password(cfg: dict, url: str) -> str:
-    """The password given; none: the source's stored one, or for a new source on the engine's own ClickHouse (its URL
-    and user) the engine's (as its default source uses)."""
+    """The password given; none: the source's stored one when the URL and user are unchanged, or for a new source on
+    the engine's own ClickHouse (its URL and user) the engine's (as its default source uses)."""
     pw = cfg.get("password")
     if pw is not None:
         return pw
     prev = next((s for s in sources(enabled_only=False) if s.id == cfg.get("id")), None) if cfg.get("id") else None
-    if prev:
-        return prev.cfg.get("password", "")
+    if prev:   # the stored password goes only where it was stored for: the same server and user
+        same = (_url(prev.cfg.get("url", "")) == url
+                and (prev.cfg.get("user") or "default") == (cfg.get("user") or "default"))
+        return prev.cfg.get("password", "") if same else ""
     if url.rstrip("/") == _url(config.CH_URL).rstrip("/") and (cfg.get("user") or "default") == (config.CH_USER or "default"):
         return config.CH_PASSWORD
     return ""

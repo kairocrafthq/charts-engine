@@ -3,13 +3,13 @@
 # Reached by the engine only through a Unix socket on the shared "jsrun" volume.
 FROM node:26.14.0-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 
-# Reproducible (README.md "Verify the images"): the base by its digest (Dependabot moves it to each rebuild of the
+# Reproducible (README.md "Verify the release and the images"): the base by its digest (Dependabot moves it to each rebuild of the
 # official image, which carries Debian's security fixes), files dated
 # SOURCE_DATE_EPOCH (the commit's time)
 ARG SOURCE_DATE_EPOCH
 
 WORKDIR /app
-COPY package.json ./
+COPY package.json LICENSE THIRD-PARTY-NOTICES.md ./
 COPY engine/jsworker.js engine/jsgate.js ./engine/
 # the same JS the browser uses
 COPY static/js ./static/js

@@ -29,6 +29,8 @@ async function load() {
   const k = s.secrets || {};
   set('secrets', k.key === 'env' || k.key === 'file', k.key === 'env' ? 'SECRET_KEY (outside the data volume)' : k.key === 'file' ? 'SECRET_KEY_FILE (outside the data volume)' : (k.warning || ''));
   $('[data-testid=setup-version]').textContent = `API ${s.api} · build ${s.build || '?'}`;
+  // the app is the cloud's (this engine answers no /app)
+  if (s.cloud_public_url) $('[data-testid=setup-open-app]').href = `${s.cloud_public_url}/app`;
   status = s;
   settings();
 }

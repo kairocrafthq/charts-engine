@@ -16,6 +16,15 @@ class CHError(Exception):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A ClickHouse server never redirects: a redirect is refused, so the password goes nowhere else."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
 class Client:
     def __init__(self, url: str, user: str, password: str, timeout: float = 60):
         self.url = url.rstrip("/")
@@ -36,7 +45,7 @@ class Client:
         url = self.url + "/?" + urllib.parse.urlencode(qs)
         req = urllib.request.Request(url, data=data, headers={"Authorization": self._auth})
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+            with _opener.open(req, timeout=timeout or self.timeout) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             raise CHError(e.read().decode(errors="replace").strip()) from None

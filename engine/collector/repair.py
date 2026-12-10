@@ -270,35 +270,40 @@ def run(source: str, src: Source, symbols: list[str], *, full: bool = False, sto
         for sym in symbols:
             if stop.is_set() or core._stop.is_set():
                 break
-            m = src.market(sym)
-            if not m:
-                continue
-            _status(source, current=sym)
-            whole = full or now - _full.get((source, sym), 0) > FULL_EVERY
-            holes = [(max(a, src.floor), min(b, top)) for a, b in find(m, sym, 0 if whole else now - RECENT)]
-            holes = subtract([h for h in holes if h[0] < h[1]], known(m, sym, "klines"))
-            tot["holes"] += len(holes)
-            for ws, we, hs in windows(holes, src.span):
-                if stop.is_set():
-                    break
-                got = src.klines(sym, ws, we)
-                miss = unfilled(hs, got)
-                note(m, sym, "klines", miss)
-                tot["filled"] += minutes(hs) - minutes(miss)
-                tot["unfillable"] += minutes(miss)
-                if got:
-                    core._aggregate(sym, _ts(ws), _ts(we), m)
-                _status(source, requests=src.requests, **tot)
-            if src.has_funding(sym):
-                fh = subtract(funding_holes(funding_times(m, sym)), known(m, sym, "funding"))
-                tot["holes"] += len(fh)
-                for a, b in fh:
+            try:   # one symbol's failure (delisted, a 400) is noted; the others are repaired
+                m = src.market(sym)
+                if not m:
+                    continue
+                _status(source, current=sym)
+                whole = full or now - _full.get((source, sym), 0) > FULL_EVERY
+                holes = [(max(a, src.floor), min(b, top)) for a, b in find(m, sym, 0 if whole else now - RECENT)]
+                holes = subtract([h for h in holes if h[0] < h[1]], known(m, sym, "klines"))
+                tot["holes"] += len(holes)
+                for ws, we, hs in windows(holes, src.span):
                     if stop.is_set():
                         break
-                    if not src.funding(sym, a, b):
-                        note(m, sym, "funding", [(a, b)])
-            if whole and not stop.is_set():
-                _full[(source, sym)] = now
+                    got = src.klines(sym, ws, we)
+                    miss = unfilled(hs, got)
+                    note(m, sym, "klines", miss)
+                    tot["filled"] += minutes(hs) - minutes(miss)
+                    tot["unfillable"] += minutes(miss)
+                    if got:
+                        core._aggregate(sym, _ts(ws), _ts(we), m)
+                    _status(source, requests=src.requests, **tot)
+                if src.has_funding(sym):
+                    fh = subtract(funding_holes(funding_times(m, sym)), known(m, sym, "funding"))
+                    tot["holes"] += len(fh)
+                    for a, b in fh:
+                        if stop.is_set():
+                            break
+                        if not src.funding(sym, a, b):
+                            note(m, sym, "funding", [(a, b)])
+                if whole and not stop.is_set():
+                    _full[(source, sym)] = now
+            except _Out:
+                raise
+            except Exception as e:   # noqa: BLE001
+                _status(source, error=f"{sym}: {e}"[:300])
         _status(source, state="idle", at=int(time.time()), current="", requests=src.requests, **tot)
     except _Out:
         _status(source, state="idle", at=int(time.time()), current="", more=True, requests=src.requests, **tot)

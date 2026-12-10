@@ -1,7 +1,7 @@
 """User Engine licences.
 
 The cloud signs a licence JWT (EdDSA, LICENCE_HOURS valid) for a paired engine whose account's plan includes User
-Engines (`user_engines`: Premium 1, Unlimited any); the engine renews it every LICENCE_RENEW_MIN through its engine
+Engines (`user_engines`: Premium 1); the engine renews it every LICENCE_RENEW_MIN through its engine
 key (cloudrpc) and serves nothing without a valid one (no grace): neither its API (bar the version, pairing and
 licence status) nor its alert / paper / order loops.
 
@@ -266,16 +266,20 @@ def start_loop() -> None:
     def loop():
         last_key = None
         while True:
-            key = cloudrpc.engine_key()
-            due = time.time() - _tok["at"] > config.LICENCE_RENEW_MIN * 60 or not _tok["claims"] or key != last_key
-            if key and due:
-                renew_now("start" if last_key is None else "")
-            elif key and _tok["claims"]:
-                # a call a minute: its answer carries the account's state (a plan change renews at once) and a
-                # revoked key is refused (the licence ends)
-                cloudrpc.status(fresh=True)
-            elif not key:
-                _drop("not paired")
+            key = None
+            try:   # this thread must never end: without it the licence is not renewed and the engine stops in a day
+                key = cloudrpc.engine_key()
+                due = time.time() - _tok["at"] > config.LICENCE_RENEW_MIN * 60 or not _tok["claims"] or key != last_key
+                if key and due:
+                    renew_now("start" if last_key is None else "")
+                elif key and _tok["claims"]:
+                    # a call a minute: its answer carries the account's state (a plan change renews at once) and a
+                    # revoked key is refused (the licence ends)
+                    cloudrpc.status(fresh=True)
+                elif not key:
+                    _drop("not paired")
+            except Exception as e:   # noqa: BLE001
+                print(f"licence: {type(e).__name__}: {e}", file=sys.stderr)
             last_key = key
             time.sleep(20 if not _tok["claims"] else 60)
     threading.Thread(target=loop, daemon=True, name="licence").start()

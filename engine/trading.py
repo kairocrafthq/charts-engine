@@ -130,19 +130,27 @@ def run_once() -> None:
     if not work:
         return
     bars_cache: dict = {}
+    failed: set = set()
     now = _now()
     for uid, symbols in work.items():
         for symbol in symbols:
             if symbol not in bars_cache:
-                bars_cache[symbol] = [list(r) for r in market.recent_bars(symbol, "1m", 5)]
+                # every minute since the last check (after a restart or an outage too: up to a day), at least 5
+                since = _checked.get(symbol, 0)
+                # (the first pass after a start: a day; an order or position counts only bars after its own time)
+                n = 1440 if not since else max(5, min(1440, int((now - since) // 60) + 2))
+                bars_cache[symbol] = [list(r) for r in market.recent_bars(symbol, "1m", n)]
         try:
             check_user(uid, {s: bars_cache[s] for s in symbols}, {s: _checked.get(s, 0) for s in symbols})
         except RPCError as e:
+            failed.update(symbols)
             print(f"paper orders {uid}: {e}", file=sys.stderr)
         except Exception:
+            failed.update(symbols)
             traceback.print_exc(file=sys.stderr)
     for s in bars_cache:
-        _checked[s] = now
+        if s not in failed:   # a failed check is done again from the same point
+            _checked[s] = now
 
 
 def start_engine() -> None:

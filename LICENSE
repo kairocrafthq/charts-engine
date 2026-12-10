@@ -6,8 +6,8 @@ to others as a hosted or managed service, and you may not remove or work around 
 licence JWT the engine and its backtester check). The summary is not part of the licence; the text below is.
 
 The engine runs only with a Kairocraft Charts account on a plan that includes User Engines (Premium). Third-party
-code keeps its own licence: the Python packages in backtester/requirements.txt (numpy, numba, TA-Lib) and the Docker
-base images under their own licences.
+code in the images keeps its own licence: see THIRD-PARTY-NOTICES.md (Tailscale, cloudflared, the Python packages,
+the base images, the Archivo font).
 
 -------------------------------------------------------------------------------------------------------------------
 

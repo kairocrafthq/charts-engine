@@ -22,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ("docker-compose.yml", "Caddyfile", "tailscale-serve.json", ".env.example")
+NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md")   # from the repository's root: the terms go with every copy
 IMAGE_LINE = re.compile(r"^(\s*image:\s*)\$\{IMAGE_PREFIX:-[^}]+\}-(engine|jsworker|backtester):\$\{VERSION:-latest\}\s*$", re.M)
 
 
@@ -44,6 +45,8 @@ def bundle(version: str, images: dict, epoch: int) -> bytes:
         entries = [("VERSION", (version + "\n").encode())]
         for f in FILES:
             entries.append((f, compose(images).encode() if f == "docker-compose.yml" else (ROOT / "deploy" / f).read_bytes()))
+        for f in NOTICES:
+            entries.append((f, (ROOT / f).read_bytes()))
         for name, data in sorted(entries):
             ti = tarfile.TarInfo("kairocraft-engine/" + name)
             ti.size, ti.mtime, ti.mode, ti.uid, ti.gid, ti.uname, ti.gname = len(data), epoch, 0o644, 0, 0, "", ""

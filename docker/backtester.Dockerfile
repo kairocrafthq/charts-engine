@@ -3,13 +3,13 @@
 # Answers only calls carrying the engine's valid licence JWT (backtester/licence_gate.py).
 FROM python:3.13.18-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
-# Reproducible (README.md "Verify the images"): the base by its digest (Dependabot moves it to each rebuild of the
+# Reproducible (README.md "Verify the release and the images"): the base by its digest (Dependabot moves it to each rebuild of the
 # official image, which carries Debian's security fixes), exact packages with their hashes, files dated
 # SOURCE_DATE_EPOCH (the commit's time; also makes Python's .pyc files hash-based)
 ARG SOURCE_DATE_EPOCH
 
 WORKDIR /app
-COPY backtester/requirements.txt ./
+COPY backtester/requirements.txt LICENSE THIRD-PARTY-NOTICES.md ./
 RUN pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements.txt \
  && pip uninstall -y -q pip   # pip is not needed to run (its vendored libraries are older: Trivy)
 COPY backtester ./

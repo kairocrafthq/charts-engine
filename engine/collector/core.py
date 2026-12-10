@@ -326,8 +326,9 @@ def _um_universe(s: dict) -> list[str]:
 
 
 def _aggregate(symbol: str | None, start: str, end: str, market: str | None = None) -> None:
-    """1h / 4h / 1D bars from the 1m bars of [start, end) (whole bars: the range is widened to the bar edges); without
-    a symbol: every symbol of the market."""
+    """1h / 4h / 1D bars from the 1m bars of [start, end), whole bars: the range is widened to the bar edges at both
+    ends (a repaired hole rebuilds its whole day, never a day cut at the hole's end); without a symbol: every symbol
+    of the market. The forming bar is written too (the chart shows it); the backtester skips it until it closes."""
     c = _client()
     m = market or (market_of(symbol) if symbol else "um")
     for table, sec in schema.AGG.items():
@@ -338,7 +339,7 @@ def _aggregate(symbol: str | None, start: str, end: str, market: str | None = No
             f"INSERT INTO {_t(table, m)} SELECT symbol, toDateTime(intDiv(toUInt32(timestamp), {sec}) * {sec}) AS t, "
             f"argMin(open, timestamp), max(high), min(low), argMax(close, timestamp), sum(volume) "
             f"FROM {_t('backtest_1m_klines', m)} FINAL WHERE {cond}timestamp >= toDateTime(intDiv(toUInt32(toDateTime({{a:String}})), {sec}) * {sec}) "
-            f"AND timestamp < {{b:String}} GROUP BY symbol, t",
+            f"AND timestamp < toDateTime(intDiv(toUInt32(toDateTime({{b:String}})) + {sec - 1}, {sec}) * {sec}) GROUP BY symbol, t",
             {"s": symbol or "", "a": start, "b": end})
 
 
@@ -671,6 +672,8 @@ def _stream(streams: list[str], syms: set, idx: int, gap, gen: int, url: str = S
                         L["liqs"] += 1
         except (WSClosed, OSError, ValueError) as e:
             _err(f"stream {idx} closed: {e}")
+        except Exception as e:   # noqa: BLE001  (ClickHouse refused a write, an odd message: reconnect, never end)
+            _err(f"stream {idx}: {type(e).__name__}: {e}")
         finally:
             _st["live"]["connections"] -= 1
             ws.close()
@@ -734,6 +737,8 @@ def _register(s: dict) -> None:
                # the BVOL indexes have no order flow tables
                "flow": {k: "" for k in datasources.FLOW_TABLES} if m == "options" else {}}
         if mine:
+            if mine.cfg.get("database") == _db(m) and mine.cfg.get("prefix") == M["prefix"]:
+                continue   # registered: the user's changes to it in the editor stay (no save on every pass)
             cfg["id"] = mine.cfg.get("id")
         try:
             datasources.save(cfg)
@@ -762,9 +767,19 @@ def _retention(s: dict) -> None:
     _st["ttl"] = key
 
 
-def _run() -> None:
+def _end_streams() -> None:
+    """Off, no licence (a refusal, expiry) or the terms withdrawn: the live streams end now (they check the
+    generation), not at the next restart."""
+    if _gen["key"]:
+        _gen.update(n=_gen["n"] + 1, key="")
+
+
+_runs = {"n": 0}   # the run loop's generation: a loop from before a pause ends at its next pass (one loop at a time)
+
+
+def _run(me: int = 0) -> None:
     gap = threading.Event()
-    while not _stop.is_set():
+    while not _stop.is_set() and _runs["n"] == me:
         s = settings()
         try:
             from .. import licence
@@ -772,12 +787,15 @@ def _run() -> None:
             if not s["enabled"]:
                 _st.update(state="off", error="")
                 runner.stop_all()
+                _end_streams()
             elif not (lc := licence.collect_status())["ok"]:
                 _st.update(state="waiting", error=lc["error"], offline_until=0)
                 runner.stop_all()
+                _end_streams()
             elif not terms_accepted():
                 _st.update(state="waiting", error="the collector's terms are not accepted yet")
                 runner.stop_all()
+                _end_streams()
             else:
                 # offline_until: collecting while the cloud is unreachable, until then (the API serves nothing)
                 if lc["offline_until"] and not _st["offline_until"]:
@@ -804,7 +822,7 @@ def _run() -> None:
                         or any(v != _mark(s, k[1]) for k, v in _planned.items()):
                     _backfill(s, syms)
                     _st["reconciled_at"] = int(time.time())
-                if _stop.is_set():
+                if _stop.is_set() or _runs["n"] != me:
                     return
                 _st["state"] = "catching up"
                 catch_up(s, syms)
@@ -815,7 +833,7 @@ def _run() -> None:
                 for _ in range(60):
                     _flush_liqs()
                     _flush_fp()
-                    if _stop.wait(5) or _wake.is_set():
+                    if _stop.wait(5) or _wake.is_set() or _runs["n"] != me:
                         break
                     if gap.is_set():
                         gap.clear()
@@ -876,7 +894,8 @@ def start_loop() -> None:
     if _threads.get("collector") and _threads["collector"].is_alive():
         return
     _stop.clear()
-    t = threading.Thread(target=_run, daemon=True, name="collector")
+    _runs["n"] += 1
+    t = threading.Thread(target=_run, args=(_runs["n"],), daemon=True, name="collector")
     t.start()
     _threads["collector"] = t
 
@@ -884,6 +903,7 @@ def start_loop() -> None:
 def stop() -> None:
     """Stops the run and the streams (pause); start_loop() resumes."""
     _stop.set()
+    _runs["n"] += 1   # a loop still busy (a long download) ends when it comes back, even if started again meanwhile
     _wake.set()
     from .plugins import runner
     from . import repair

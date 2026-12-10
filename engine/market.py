@@ -95,6 +95,19 @@ def recent_bars(key: str, tf: str, limit: int) -> list[list]:
     return bars(key, tf, None, limit)
 
 
+def _dedupe(rows: list) -> list:
+    """One row per bar time: a ReplacingMergeTree table (the collector's) holds a re-inserted bar twice until its parts
+    merge; of the copies the fullest one (the most volume) is kept."""
+    out: list = []
+    for r in rows:
+        if out and out[-1][0] == r[0]:
+            if (r[5] or 0) >= (out[-1][5] or 0):
+                out[-1] = r
+        else:
+            out.append(r)
+    return out
+
+
 def bars(key: str, tf: str, to: int | None, limit: int) -> list[list]:
     """Up to `limit` bars strictly before `to` (unix seconds), ascending: [time, o, h, l, c, v]."""
     src, sym = _resolve(key)
@@ -117,11 +130,16 @@ def bars(key: str, tf: str, to: int | None, limit: int) -> list[list]:
             anchor = (r[0][0] if r else 0) + 1
         # Bound the scan: limit bars back plus slack (buckets can be partial / have gaps).
         params["from"] = max(0, anchor - limit * sec * 2 - 31 * 86400)
-        sql = (f"SELECT toUInt32(b), argMin({O}, {T}), max({H}), min({L}), argMax({C}, {T}), sum({V}) FROM {table} "
-               f"WHERE {S} = {{s:String}} AND {T} < toDateTime({{to:UInt32}}) AND {T} >= toDateTime({{from:UInt32}}) "
-               f"GROUP BY {bucket} AS b HAVING b < toDateTime({{to:UInt32}}) ORDER BY b DESC LIMIT {{n:UInt32}}")
+        # one row per native bar first (_dedupe): then the volume of a bar held twice is not summed twice
+        inner = (f"SELECT {T} AS _t, argMax({O}, {V}) AS _o, max({H}) AS _h, min({L}) AS _l, argMax({C}, {V}) AS _c, "
+                 f"max({V}) AS _v FROM {table} WHERE {S} = {{s:String}} AND {T} < toDateTime({{to:UInt32}}) "
+                 f"AND {T} >= toDateTime({{from:UInt32}}) GROUP BY _t")
+        sql = (f"SELECT toUInt32(b), argMin(_o, _t), max(_h), min(_l), argMax(_c, _t), sum(_v) FROM ({inner}) "
+               f"GROUP BY {bucket.replace(T, '_t')} AS b HAVING b < toDateTime({{to:UInt32}}) ORDER BY b DESC LIMIT {{n:UInt32}}")
     rows = src.client.query_compact(sql, params)
     rows.reverse()
+    if bucket is None:
+        rows = _dedupe(rows)
     flow.taker_buy(src, sym, tf, rows)   # [.., v, taker buy volume] where klines_1m_flow covers the bar
     return rows
 

@@ -35,7 +35,8 @@ const bundleSrc =
 const bundle = new vm.Script(bundleSrc, { filename: 'chartscript-runtime.js' });
 
 function runCustom(code, bars, params, env) {
-  const ctx = vm.createContext({}, {
+  // a null-prototype global: a {} of this realm would hand user code this process (globalThis.constructor.constructor)
+  const ctx = vm.createContext(Object.create(null), {
     codeGeneration: { strings: true, wasm: false },
     microtaskMode: 'afterEvaluate',
   });

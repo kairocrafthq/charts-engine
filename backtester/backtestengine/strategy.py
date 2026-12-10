@@ -23,7 +23,7 @@ search can be re-run in the app's own engine.
 Frame holds one window [start, end] (end inclusive, like the Node engine's fetchCandlesticks) of one symbol, with two
 warm-up modes:
   warmup='full' (default, used by the search): indicators are computed on the whole gap-free history before the
-      window (the way TradingView does), once per process, and cached (series_cache below).
+      window (the usual way), once per process, and cached (series_cache below).
   warmup='node': reproduces the Node engine exactly: the strategy timeframe gets 256 candles of warm-up before start,
       a higher timeframe 256 of its own candles before the first loaded candle (rounded down to that timeframe), and
       indicators are computed on these slices only. Long recursive indicators (ema(200), adx, atr(100)) are then not

@@ -188,15 +188,22 @@ def _loop(pid: str, stop) -> None:
                 raise PluginError("no symbols: list them in the settings")
             _status(pid, state="catching up", symbols=syms, error="")
             complete = True
+            failed = []
             for sym in syms:
                 if stop.is_set():
                     return
-                n, done = catch_up(pid, cfg, sym, stop)
+                try:   # one bad symbol (a typo, delisted) is noted; the others are collected and go live
+                    n, done = catch_up(pid, cfg, sym, stop)
+                    f = load_funding(pid, cfg, sym, stop) if P.capabilities().get("funding") and "funding" in (cfg.get("datasets") or ["klines", "funding"]) else 0
+                except Exception as e:   # noqa: BLE001
+                    failed.append(f"{sym}: {e}"[:120])
+                    continue
                 complete = complete and done
-                f = load_funding(pid, cfg, sym, stop) if P.capabilities().get("funding") and "funding" in (cfg.get("datasets") or ["klines", "funding"]) else 0
                 with _lock:
                     _st[pid]["bars"] += n
                     _st[pid]["funding"] += f
+            if failed:
+                _status(pid, error="; ".join(failed)[:300])
             _status(pid, source=register(pid, cfg, syms))
             if not complete:   # the history is not loaded up to now yet: the next pass goes on (no live bars before:
                 continue       # the catch-up goes on from the newest bar, so a live bar would leave the rest a hole)

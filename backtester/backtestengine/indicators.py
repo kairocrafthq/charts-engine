@@ -12,17 +12,17 @@ Every indicator equals the Node engine (exactly, or to float rounding of the sam
     The Node engine rounds RSI (also inside stochrsi) and MFI to 2 decimals (toFixed(2)), so this module does too.
   - where technicalindicators deviated from the standard definition, both engines use the standard one since
     2026-10-28 (Node: backend/indicators/supertrend.js, wavetrend.js, standard.js):
-      supertrend  TradingView ta.supertrend: strict flips (close < lower / close > upper), the first direction is
-                  down, trend is NaN until the ATR exists. Source hlc3 by default, "hl2" (TradingView) as a third
+      supertrend  the standard Supertrend: strict flips (close < lower / close > upper), the first direction is
+                  down, trend is NaN until the ATR exists. Source hlc3 by default, "hl2" as a third
                   parameter: supertrend_trend(10, 3, "hl2").
       wavetrend   LazyBear (hlc3, esa = ema(ap, n1), d = ema(|ap - esa|, n1), ci = (ap - esa) / (0.015 d),
                   wt1 = ema(ci, n2), wt2 = sma(wt1, 4)), EMAs seeded with an SMA; a candle with d = 0 has no ci and
-                  the EMA re-seeds after n values (Pine).
-      mfi         a candle whose typical price equals the previous one is no flow (TA-Lib, TradingView). Rounded to
+                  the EMA re-seeds after n values (the usual EMA re-seed).
+      mfi         a candle whose typical price equals the previous one is no flow (TA-Lib). Rounded to
                   2 decimals.
       vwap        anchored to the UTC day (resets at 00:00 UTC, source hlc3).
       stochrsi    the true high / low of the RSI window (technicalindicators' scan stopped at an RSI of 0).
-OBV is cumulative from the first candle like Node (and TradingView), so its level depends on where the series starts:
+OBV is cumulative from the first candle like Node, so its level depends on where the series starts:
 equal to Node only with warmup='node'; with full warm-up it starts at the gap-free segment and is offset by a
 constant. Use it relative to itself (e.g. obv vs candle[n].obv), not against fixed levels.
 
@@ -443,7 +443,7 @@ def _vwap_daily(ts, high, low, close, volume):
 
 @njit(cache=True, error_model='numpy')
 def _wilder_atr_node(high, low, close, p):
-    """ATR as in backend/indicators/supertrend.js (and TradingView ta.atr): first true range high - low, the first
+    """ATR as in backend/indicators/supertrend.js (the standard ATR): first true range high - low, the first
     ATR the mean of the first p true ranges (index p - 1), then Wilder smoothing."""
     n = len(close)
     tr = np.empty(n)
@@ -465,7 +465,7 @@ def _wilder_atr_node(high, low, close, p):
 
 @njit(cache=True, error_model='numpy')
 def _supertrend(high, low, close, src, p, factor):
-    """TradingView ta.supertrend with the Node engine's ATR and band rules; trend 1 = up (value = lower band),
+    """the standard Supertrend with the Node engine's ATR and band rules; trend 1 = up (value = lower band),
     -1 = down (value = upper band). Starts down; flips up when close > upper, down when close < lower."""
     n = len(close)
     value = np.full(n, np.nan)
@@ -494,10 +494,10 @@ def _supertrend(high, low, close, src, p, factor):
 
 
 @njit(cache=True, error_model='numpy')
-def _ema_pine(x, length):
+def _ema_reseed(x, length):
     """EMA seeded with the SMA of the first `length` values, (x - prev) * alpha + prev after that (the Node
     wavetrend helper's arithmetic). A NaN input makes that candle NaN and the EMA re-seeds once `length`
-    consecutive values exist again (Pine ta.ema)."""
+    consecutive values exist again (an EMA that re-seeds)."""
     n = len(x)
     out = np.full(n, np.nan)
     alpha = 2 / (length + 1)
@@ -523,14 +523,14 @@ def _wavetrend(high, low, close, n1, n2, ma):
     ap = np.empty(n)
     for i in range(n):
         ap[i] = (high[i] + low[i] + close[i]) / 3
-    esa = _ema_pine(ap, n1)
+    esa = _ema_reseed(ap, n1)
     dev = np.abs(ap - esa)
-    d = _ema_pine(dev, n1)
+    d = _ema_reseed(dev, n1)
     ci = np.full(n, np.nan)
     for i in range(n):
         if not np.isnan(esa[i]) and not np.isnan(d[i]) and d[i] != 0:
             ci[i] = (ap[i] - esa[i]) / (0.015 * d[i])
-    wt1 = _ema_pine(ci, n2)
+    wt1 = _ema_reseed(ci, n2)
     wt2 = np.full(n, np.nan)
     for i in range(ma - 1, n):
         s = 0.0

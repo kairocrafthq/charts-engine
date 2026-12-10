@@ -98,6 +98,15 @@ def _klines(provider: str, symbol: str, tf: str, limit: int) -> list[list]:
 _cache_lock = threading.Lock()
 _cache: dict = {}  # (provider, symbol, tf) -> {"rows": [...], "at": float}
 CACHE_MAX = 3000
+CACHE_KEYS = 400   # series kept (a large watchlist alert): the least recently polled ones go
+
+
+def _put(key, rows: list) -> None:
+    with _cache_lock:
+        _cache[key] = {"rows": rows, "at": time.time()}
+        if len(_cache) > CACHE_KEYS:
+            for k, _ in sorted(_cache.items(), key=lambda kv: kv[1]["at"])[:len(_cache) - CACHE_KEYS]:
+                _cache.pop(k, None)
 
 
 def klines(provider: str, symbol: str, tf: str, limit: int) -> list[list]:
@@ -120,12 +129,10 @@ def klines(provider: str, symbol: str, tf: str, limit: int) -> list[list]:
                 elif f[0] > rows[-1][0]:
                     rows.append(f)
             rows = rows[-CACHE_MAX:]
-            with _cache_lock:
-                _cache[key] = {"rows": rows, "at": time.time()}
+            _put(key, rows)
             return rows[-limit:]
     rows = _klines(provider, symbol, tf, limit)
-    with _cache_lock:
-        _cache[key] = {"rows": rows, "at": time.time()}
+    _put(key, rows)
     return rows
 
 

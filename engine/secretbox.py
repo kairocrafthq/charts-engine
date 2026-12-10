@@ -69,7 +69,7 @@ def status() -> dict:
 
 
 def _fernet(material: str) -> Fernet:
-    # SECRET_KEY is any long random string (the installer: 32 random bytes as hex); Fernet wants 32 bytes, base64
+    # SECRET_KEY is any long random string (the installer: 64 random letters and digits); Fernet wants 32 bytes, base64
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(material.encode()).digest()))
 
 

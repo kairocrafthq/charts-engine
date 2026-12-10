@@ -1,10 +1,10 @@
-// Custom indicator runtime ("ChartScript"): plain JavaScript with a Pine-like, vectorized API.
+// Custom indicator runtime ("ChartScript"): plain JavaScript with a vectorized, series-based API.
 // Shared by the browser sandbox (chart rendering) and the Node worker (server-side alerts).
 // Series are plain arrays aligned with bars (null = na). See docs/CHARTSCRIPT.md.
 
 import { sma, ema, wma, rma, src } from './indicators.js';
 
-export const TEMPLATE = `// ChartScript: JavaScript with a Pine-like API. Series are arrays aligned to bars.
+export const TEMPLATE = `// ChartScript: JavaScript with a series-based API. Series are arrays aligned to bars.
 indicator('My Indicator', { overlay: true })
 
 const fast = input('Fast MA', 9)
@@ -24,7 +24,7 @@ plotshape(ta.crossunder(f, s), { title: 'Sell', location: 'abovebar', color: '#e
 const isArr = Array.isArray;
 const at = (x, i) => (isArr(x) ? x[i] : x);
 
-// Pine/TV style timeframe ids -> app timeframe ids
+// common timeframe ids ("60", "240", "D", "W" …) -> app timeframe ids
 export function normTf(tf) {
   const s = String(tf).trim();
   const map = { 1: '1m', 3: '3m', 5: '5m', 15: '15m', 30: '30m', 60: '1h', 120: '2h', 240: '4h', 720: '12h', D: '1D', '1D': '1D', d: '1D', W: '1W', '1W': '1W', M: '1M', '1M': '1M' };
@@ -107,7 +107,7 @@ export function runScript(code, bars, inputValues = {}, evaluator = defaultEvalu
   input.select = (t, d, opts) => input(t, d, opts);
   input.source = (t, d = 'close') => srcMap[input(t, d, Object.keys(srcMap))] || main.close;
 
-  // Per-bar colors; na (null) means invisible, like Pine's na color.
+  // Per-bar colors; na (null) means invisible, like an "na" color in other scripting languages.
   const NA_COLOR = 'rgba(0,0,0,0)';
   const colorsFor = (c) => {
     if (typeof c === 'function') return Array.from({ length: n }, (_, i) => c(i) || NA_COLOR);
@@ -182,7 +182,7 @@ export function runScript(code, bars, inputValues = {}, evaluator = defaultEvalu
       });
     },
     // fill(a, b, {color}) shades the area between two series; color may be per bar (array / i => color).
-    // Gradient form (Pine fill(p1, p2, top_value, bottom_value, top_color, bottom_color)):
+    // Gradient form (fill(p1, p2, top_value, bottom_value, top_color, bottom_color)):
     // fill(a, b, {topValue, bottomValue, topColor, bottomColor}); a null color end is transparent.
     fill: (a, b, o = {}) => {
       const grad = o.topValue != null || o.bottomValue != null;
@@ -277,7 +277,7 @@ function makeTA(bars, { map2, toSeries, sub, n, high: highArr, low: lowArr, clos
   const highest = (s, len) => (len === undefined ? win(highArr, s, w => Math.max(...w)) : win(s, len, w => Math.max(...w)));
   const lowest = (s, len) => (len === undefined ? win(lowArr, s, w => Math.min(...w)) : win(s, len, w => Math.min(...w)));
   const linreg = (s, len, offset = 0) => win(s, len, w => {
-    // least squares over x = 0..len-1, evaluated at x = len-1-offset (Pine ta.linreg)
+    // least squares over x = 0..len-1, evaluated at x = len-1-offset (the usual linreg definition)
     let sx = 0, sy = 0, sxy = 0, sxx = 0;
     for (let x = 0; x < len; x++) { sx += x; sy += w[x]; sxy += x * w[x]; sxx += x * x; }
     const slope = (len * sxy - sx * sy) / (len * sxx - sx * sx || 1);
@@ -298,7 +298,7 @@ function makeTA(bars, { map2, toSeries, sub, n, high: highArr, low: lowArr, clos
     });
   };
   const stoch = (s, h, l, len) => {
-    // Pine: ta.stoch(source, high, low, length); also ta.stoch(length) on close/high/low
+    // ta.stoch(source, high, low, length); also ta.stoch(length) on close/high/low
     if (h === undefined) { len = s; s = closeArr; h = highArr; l = lowArr; }
     const hh = highest(h, len), ll = lowest(l, len), x = toSeries(s);
     return x.map((v, i) => (v == null || hh[i] == null || ll[i] == null ? null : hh[i] === ll[i] ? 0 : 100 * (v - ll[i]) / (hh[i] - ll[i])));

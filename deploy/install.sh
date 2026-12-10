@@ -64,9 +64,15 @@ main() {
   docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is missing (docker compose …)."
   docker info >/dev/null 2>&1 || die "Docker is not running, or this user may not use it (add it to the docker group, or use sudo)."
 
+  [ -n "${ENGINE_DOMAIN:-}" ] && [ -z "${ACME_EMAIL:-}" ] && die "ENGINE_DOMAIN needs ACME_EMAIL (Let's Encrypt's notices about the certificate)"
+  command -v tar >/dev/null 2>&1 || die "tar is missing"
+  command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || die "sha256sum (or shasum) is missing"
+  umask 077   # .env holds the secrets: never readable by others, also while it is written
+
   # ---- the release's files, checked
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT INT TERM
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'rm -rf "$tmp"; exit 130' INT TERM
   say "Downloading the User Engine $RELEASE from github.com/$REPO …"
   curl -fsSL "$URL/$BUNDLE" -o "$tmp/$BUNDLE" || die "could not download $URL/$BUNDLE"
   if [ -z "$BUNDLE_SHA256" ]; then
@@ -86,7 +92,7 @@ main() {
   fi
   mkdir -p "$DIR"
   tar -xzf "$tmp/$BUNDLE" -C "$tmp"
-  for f in docker-compose.yml Caddyfile tailscale-serve.json .env.example; do
+  for f in docker-compose.yml Caddyfile tailscale-serve.json .env.example LICENSE THIRD-PARTY-NOTICES.md; do
     cp "$tmp/kairocraft-engine/$f" "$DIR/$f"
   done
   cd "$DIR"
@@ -111,7 +117,7 @@ main() {
       echo "SECRET_KEY=$(rand 64)"
       echo "ENGINE_BIND=${ENGINE_BIND:-127.0.0.1}"
       echo "ENGINE_PORT=${ENGINE_PORT:-8090}"
-      [ -n "${ENGINE_DOMAIN:-}" ] && echo "ENGINE_DOMAIN=$ENGINE_DOMAIN"
+      [ -n "${ENGINE_DOMAIN:-}" ] && echo "ENGINE_DOMAIN=$ENGINE_DOMAIN" && echo "TRUST_PROXY=1"
       [ -n "${ACME_EMAIL:-}" ] && echo "ACME_EMAIL=$ACME_EMAIL"
       true
     } > .env
@@ -119,6 +125,7 @@ main() {
     say "Wrote $DIR/.env"
   else
     sed "s/^VERSION=.*/VERSION=$RELEASE/" .env > .env.new && cat .env.new > .env && rm -f .env.new
+    grep -q '^SETUP_TOKEN=.' .env || echo "SETUP_TOKEN=$(rand)" >> .env   # pairing always needs one now
     if ! grep -q '^SECRET_KEY=.' .env; then
       # an older engine kept the key in its data volume: it moves here (the engine re-encrypts and deletes the old)
       old=$(docker compose run --rm --no-deps --user 0 --entrypoint cat engine /data/secret.key 2>/dev/null | tr -d '\r\n' || true)

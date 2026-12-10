@@ -198,7 +198,8 @@ export function collectorPanel(body, api) {
         el('span', { style: { flex: 1 } }),
         running ? el('button', { class: 'btn', 'data-testid': 'col-pause', onclick: async () => { await api.pause(); render(); } }, 'Pause')
           : el('button', { class: 'btn primary', 'data-testid': 'col-start', disabled: !st.terms, onclick: async () => { try { await api.start(); render(); } catch (e) { toast(e.message, 'error'); } } }, 'Start')),
-      st.terms ? el('div', { class: 'help', 'data-testid': 'col-terms-ok' }, `Terms version ${st.terms.version} accepted ${fmtT(st.terms.at)}.`) : terms(st),
+      // the terms box is kept across the 4 s refresh (its "I accept" box stays ticked)
+      st.terms ? el('div', { class: 'help', 'data-testid': 'col-terms-ok' }, `Terms version ${st.terms.version} accepted ${fmtT(st.terms.at)}.`) : (termsBox ||= terms(st)),
       form,
       el('h4', {}, 'Other sources'),
       el('div', { class: 'help' }, 'Exchanges and data vendors beyond Binance, collected while the collector runs (1m bars; 1h / 4h / 1D from them). Each in its own database with its own data source.'),
@@ -226,7 +227,10 @@ export function collectorPanel(body, api) {
       st.errors.length ? el('details', {}, el('summary', {}, `Recent errors (${st.errors.length})`), el('ul', { 'data-testid': 'col-errors' }, ...st.errors.map((e) => el('li', {}, `${fmtT(e.at)} ${e.msg}`)))) : '');
   }
   const covBox = coverage();
+  let termsBox = null;
   render();
-  timer = setInterval(() => { if (!document.body.contains(body)) { clearInterval(timer); return; } if (!body.querySelector('details.col-settings[open]:focus-within')) render(); }, 4000);
+  // no refresh while something is typed or chosen in this panel (it would take the focus away)
+  const busy = () => { const a = document.activeElement; return body.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName); };
+  timer = setInterval(() => { if (!document.body.contains(body)) { clearInterval(timer); return; } if (!busy()) render(); }, 4000);
 }
 

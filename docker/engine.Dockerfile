@@ -2,7 +2,7 @@
 # User scripts run in the separate "jsworker" container; backtests in "backtester".
 FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
-# Reproducible (README.md "Verify the images"): the base by its digest (Dependabot moves it to each rebuild of the
+# Reproducible (README.md "Verify the release and the images"): the base by its digest (Dependabot moves it to each rebuild of the
 # official image, which carries Debian's security fixes), exact packages with their hashes, files dated
 # SOURCE_DATE_EPOCH (the commit's time; also makes Python's .pyc files hash-based)
 ARG SOURCE_DATE_EPOCH
@@ -46,7 +46,7 @@ open("/usr/local/bin/cloudflared", "wb").write(c)
 for b in ("tailscale", "tailscaled", "cloudflared"):
     os.chmod("/usr/local/bin/" + b, 0o755)
 PY
-COPY package.json server.py ./
+COPY package.json server.py LICENSE THIRD-PARTY-NOTICES.md ./
 COPY engine ./engine
 COPY static ./static
 # mount point of the shared socket volume (owned by the worker's user, nobody)
