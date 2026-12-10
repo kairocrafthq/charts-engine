@@ -4,8 +4,10 @@ The User Engine is the part of [Kairocraft Charts](https://charts.kairocraft.io)
 comes with the Premium plan. It keeps the market history in your ClickHouse and serves it to the app in your browser.
 It also runs what needs that history around the clock:
 
-- **Market data**: bars, order flow and derivatives history (taker volume, open interest, long / short ratios,
-  funding, liquidations) from your ClickHouse, with your own data sources if you have them.
+- **Market data, bring your own feed**: bars, order flow and derivatives history (taker volume, open interest, long
+  / short ratios, funding, liquidations) from your ClickHouse. Already store market data? Point the engine at it: any
+  tables or views and column names, one data source per market, a read-only user. Or let the collector fill it from
+  the sources below, including your own data subscriptions.
 - **Collector**: downloads Binance USDT-M futures history into your ClickHouse, and optionally COIN-M futures and the
   options BVOL volatility index. It uses Binance Vision's public archive, the REST API and the live streams, and stays
   within a share of your IP address's API limits. Other sources (1m bars, each in its own database and data source):
