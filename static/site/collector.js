@@ -9,8 +9,19 @@ export function collectorPanel(body, api) {
   const fmtT = (s) => s ? new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ') : '–';
   const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`;
   const ago = (s) => s == null ? '–' : s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
-  let timer, form = null, cov = null, plugBox = null;
+  let timer, form = null, cov = null, plugBox = null, info = {};
   const plugState = {};   // plugin id -> its status line
+  // gap repair (engine/collector/repair.py): holes inside the history filled from the source's REST API
+  const repairSelect = (v, testid) => el('select', { 'data-testid': testid },
+    el('option', { value: 'auto', selected: (v || 'auto') === 'auto' }, 'Automatic (recommended)'),
+    el('option', { value: 'manual', selected: v === 'manual' }, 'Manual: from Coverage → Repair'));
+  const REPAIR_HELP = 'Finds the minutes missing inside the history (a file without them, a stream that reconnected) and fills them from the source\'s REST API; the minutes the source does not have either are recorded and not asked again. Automatic: every hour, within the API share.';
+  const repairLine = (r) => {
+    if (!r) return '';
+    if (r.state === 'running') return `repairing${r.current ? ' ' + r.current : ''} · ${r.filled.toLocaleString()} minutes filled`;
+    if (r.state === 'error') return `repair error: ${r.error}`;
+    return `last repair ${fmtT(r.at)}: ${r.holes} hole(s), ${r.filled.toLocaleString()} minutes filled, ${r.unfillable.toLocaleString()} the source does not have${r.more ? ' · continues next pass' : ''}`;
+  };
 
   // Sources beyond Binance (phase 5, engine/collector/plugins): each its own database and data source
   const PLUG_HELP = {
@@ -38,10 +49,11 @@ export function collectorPanel(body, api) {
         secret: needs.includes('secret') ? el('input', { type: 'password', value: c.secret || '', placeholder: 'secret', autocomplete: 'off', 'data-testid': `col-pl-${pid}-secret`, style: { width: '160px' } }) : null,
         feed: pid === 'alpaca' ? el('select', {}, ...['iex', 'sip'].map((v) => el('option', { value: v, selected: (c.feed || 'iex') === v }, v))) : null,
         rate: pid === 'polygon' ? el('input', { type: 'number', min: 1, value: c.rate || 5, style: { width: '70px' }, 'data-testid': `col-pl-${pid}-rate` }) : null,
+        repair: P.repairable ? repairSelect(c.repair, `col-pl-${pid}-repair`) : null,
       };
       const save = el('button', { class: 'btn small', 'data-testid': `col-pl-${pid}-save`, onclick: async () => {
         const v = { enabled: f.enabled.checked, symbols: f.symbols.value, top_n: +f.top_n.value, start: f.start.value, live: f.live.checked };
-        for (const k of ['exchange', 'key', 'secret', 'feed', 'rate']) if (f[k]) v[k] = k === 'rate' ? +f[k].value : f[k].value;
+        for (const k of ['exchange', 'key', 'secret', 'feed', 'rate', 'repair']) if (f[k]) v[k] = k === 'rate' ? +f[k].value : f[k].value;
         try { await api.save({ plugins: { [pid]: v } }); toast(`${P.name} saved`, 'ok'); plugBox = null; render(); } catch (e) { toast(e.message, 'error'); }
       } }, 'Save');
       plugState[pid] = el('span', { class: 'help', 'data-testid': `col-pl-${pid}-state` });
@@ -57,15 +69,17 @@ export function collectorPanel(body, api) {
           ...(f.rate ? [el('label', {}, 'Requests / min'), f.rate] : []),
           el('label', {}, 'Symbols'), el('div', {}, f.symbols, ' ', ['ccxt', 'alpaca', 'polygon', 'yahoo'].includes(pid) ? '' : el('span', {}, 'or top ', f.top_n)),
           el('label', {}, 'History from'), el('div', {}, f.start, el('span', { class: 'help' }, ' empty: the collector\'s')),
-          el('label', {}, 'Live'), el('label', {}, f.live, ' keep current')),
+          el('label', {}, 'Live'), el('label', {}, f.live, ' keep current'),
+          el('label', {}, 'Gap repair'), f.repair ? el('div', {}, f.repair, el('div', { class: 'help' }, REPAIR_HELP))
+            : el('div', { class: 'help', 'data-testid': `col-pl-${pid}-norepair` }, 'Not for this source: its markets have sessions, so closed hours and minutes without trades look like gaps.')),
         save));
     }
     return box;
   };
-  const plugLine = (p) => {
+  const plugLine = (p, r) => {
     if (!p || p.state === 'off') return 'off';
     return [p.state, p.symbols?.length ? `${p.symbols.length} symbols` : '', p.bars ? `${p.bars.toLocaleString()} bars` : '',
-      p.live_bars ? `${p.live_bars.toLocaleString()} live` : '', p.funding ? `${p.funding} funding` : '', p.source || '', p.error ? `error: ${p.error}` : '']
+      p.live_bars ? `${p.live_bars.toLocaleString()} live` : '', p.funding ? `${p.funding} funding` : '', p.source || '', repairLine(r), p.error ? `error: ${p.error}` : '']
       .filter(Boolean).join(' · ');
   };
 
@@ -99,6 +113,7 @@ export function collectorPanel(body, api) {
       tdays: el('input', { type: 'number', min: 1, max: 365, value: s.trades_days, 'data-testid': 'col-trades-days', style: { width: '60px' } }),
       busy: el('input', { type: 'number', min: 5, max: 80, value: Math.round(s.ceiling_busy * 100), style: { width: '60px' } }),
       idle: el('input', { type: 'number', min: 5, max: 80, value: Math.round(s.ceiling_idle * 100), style: { width: '60px' } }),
+      repair: repairSelect(s.repair, 'col-repair'),
     };
     const save = el('button', { class: 'btn', 'data-testid': 'col-save', onclick: async () => {
       try {
@@ -106,7 +121,7 @@ export function collectorPanel(body, api) {
           symbols: f.symbols.value, live: f.live.checked, datasets: f.ds.filter(([, c]) => c.checked).map(([k]) => k),
           trades_symbols: f.trades.value, trades_days: +f.tdays.value,
           markets: f.mk.filter(([, c]) => c.checked).map(([k]) => k), cm_symbols: f.cm.value,
-          ceiling_busy: +f.busy.value / 100, ceiling_idle: +f.idle.value / 100 });
+          ceiling_busy: +f.busy.value / 100, ceiling_idle: +f.idle.value / 100, repair: f.repair.value });
         toast('Collector settings saved', 'ok'); form = null; render();
       } catch (e) { toast(e.message, 'error'); }
     } }, 'Save settings');
@@ -122,36 +137,59 @@ export function collectorPanel(body, api) {
         el('label', {}, 'Trades'), el('div', {}, f.trades, ' kept ', f.tdays, ' days',
           el('div', { class: 'help' }, 'At most 20 symbols (USDT-M, or COIN-M contracts with COIN-M on): BTCUSDT\'s aggTrades are 20–160 MB a day to download; stored summed per minute and price level.')),
         el('label', {}, 'Live streams'), el('label', {}, f.live, ' keep the data current from the exchange\'s streams'),
-        el('label', {}, 'API share'), el('div', {}, f.busy, ' % of the IP\'s weight while the engine is in use, ', f.idle, ' % when idle')),
+        el('label', {}, 'API share'), el('div', {}, f.busy, ' % of the IP\'s weight while the engine is in use, ', f.idle, ' % when idle'),
+        el('label', {}, 'Gap repair'), el('div', {}, f.repair, el('div', { class: 'help' }, REPAIR_HELP + ' It starts once the backfill has loaded Vision\'s files.'))),
       save);
   };
 
   const coverage = () => {
     const sym = el('input', { value: cov?.symbol || 'BTCUSDT', 'data-testid': 'col-cov-symbol', style: { width: '120px' } });
+    const src = el('select', { 'data-testid': 'col-cov-source' }, el('option', { value: 'binance' }, 'Binance'));
+    const fillSources = () => {   // the sources that are on
+      const on = Object.entries(info.plugins || {}).filter(([pid]) => ((info.settings?.plugins || {})[pid] || {}).enabled);
+      const want = ['binance', ...on.map(([pid]) => pid)].join();
+      if ([...src.options].map((o) => o.value).join() === want) return;
+      const v = src.value;
+      src.replaceChildren(el('option', { value: 'binance' }, 'Binance'), ...on.map(([pid, P]) => el('option', { value: pid }, P.name)));
+      if (want.split(',').includes(v)) src.value = v;
+    };
+    src.fill = fillSources;
     const out = el('div', { 'data-testid': 'col-coverage' });
     const show = async () => {
       try {
-        const c = cov = await api.coverage(sym.value.trim().toUpperCase());
+        const c = cov = await api.coverage(src.value === 'hyperliquid' ? sym.value.trim() : sym.value.trim().toUpperCase(), 90, src.value);
         out.replaceChildren(
           el('div', { class: 'col-days' }, ...c.days.map((d) => el('span', { class: 'col-day', title: `${d.day}: ${d.bars} / 1440`, style: { opacity: String(0.25 + 0.75 * Math.min(1, d.bars / 1440)), background: d.bars >= 1440 ? 'var(--up, #089981)' : d.bars ? '#f0b90b' : 'var(--down, #f23645)' } }))),
           el('div', { class: 'help', 'data-testid': 'col-gaps' }, c.days.length ? (c.gaps.length ? `${c.gaps.length} day(s) with missing minutes: ${c.gaps.slice(-8).join(', ')}` : 'No gaps.') : 'No data for this symbol yet.'),
-          c.gaps.length ? el('button', { class: 'btn small', 'data-testid': 'col-refetch', onclick: async () => {
-            const r = await api.refetch(c.symbol, c.gaps[0], c.gaps.at(-1));
-            toast(`${r.files} file(s) queued again`, 'ok');
-          } }, 'Re-fetch the gaps') : '');
+          c.days.length ? el('div', { class: 'help', 'data-testid': 'col-holes' },
+            c.repairable ? `Gap repair: ${c.holes ? `${c.holes} hole(s), ${c.missing.toLocaleString()} minutes to fill` : 'nothing to fill'}` +
+              (c.unfillable ? ` · ${c.unfillable.toLocaleString()} minutes the source does not have either (an outage, minutes without trades)` : '')
+              : 'No gap repair for this source (market sessions).') : '',
+          el('div', {},
+            c.repairable && c.holes ? el('button', { class: 'btn small', 'data-testid': 'col-repair-now', onclick: async () => {
+              try { await api.repair(c.source, c.symbol); toast(`Repairing ${c.symbol}: see the status above`, 'ok'); render(); } catch (e) { toast(e.message, 'error'); }
+            } }, 'Repair') : '', ' ',
+            c.gaps.length && c.source === 'binance' ? el('button', { class: 'btn small', 'data-testid': 'col-refetch', onclick: async () => {
+              const r = await api.refetch(c.symbol, c.gaps[0], c.gaps.at(-1));
+              toast(`${r.files} file(s) queued again`, 'ok');
+            } }, 'Load Vision\'s files again') : ''));
       } catch (e) { out.textContent = e.message; }
     };
-    return el('div', {}, el('h4', {}, 'Coverage'), el('div', {}, sym, ' ', el('button', { class: 'btn small', 'data-testid': 'col-cov-show', onclick: show }, 'Show')), out);
+    const box = el('div', {}, el('h4', {}, 'Coverage'), el('div', {}, src, ' ', sym, ' ', el('button', { class: 'btn small', 'data-testid': 'col-cov-show', onclick: show }, 'Show')), out);
+    box.fill = fillSources;
+    return box;
   };
 
   async function render() {
     let st;
     try { st = await api.status(); } catch (e) { body.replaceChildren(el('div', { class: 'err-box' }, e.message)); return; }
     const s = st.settings;
+    info = st;
+    covBox.fill();
     const running = s.enabled;
     form ||= settingsForm(s);
     plugBox ||= plugins(s, st.plugins || {});
-    for (const [pid, line] of Object.entries(plugState)) line.textContent = plugLine((st.plugins || {})[pid]);
+    for (const [pid, line] of Object.entries(plugState)) line.textContent = plugLine((st.plugins || {})[pid], (st.repair || {})[pid]);
     const L = st.live, b = st.budget;
     body.replaceChildren(
       el('div', { class: 'col-head' },
@@ -170,6 +208,8 @@ export function collectorPanel(body, api) {
         `Files ${st.files_done} / ${st.files_total}`, st.files_failed ? ` · ${st.files_failed} failed` : '', ` · ${mb(st.bytes)} downloaded · ${st.rows.toLocaleString()} rows`,
         st.current.length ? ` · now: ${st.current.join(', ')}` : '', st.catchup ? ` · REST catch-up ${st.catchup}` : '',
         ` · ${st.symbols.length} symbols`),
+      el('div', { class: 'col-stats', 'data-testid': 'col-repair-state' },
+        `Gap repair (${s.repair === 'manual' ? 'manual' : 'automatic'}): `, repairLine((st.repair || {}).binance) || (s.repair === 'manual' ? 'from Coverage → Repair' : 'after the backfill, every hour')),
       el('h4', {}, 'Live'),
       el('div', { class: 'col-stats', 'data-testid': 'col-live-stats' },
         `${L.connections} connection(s), ${L.streams} streams · ${L.messages.toLocaleString()} messages · last ${L.last_message ? ago(Math.round(Date.now() / 1000) - L.last_message) + ' ago' : '–'} · ${L.bars} bars, ${L.liqs} liquidations, ${(L.trades || 0).toLocaleString()} trades · ${L.reconnects} reconnects`),

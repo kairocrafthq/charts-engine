@@ -58,6 +58,7 @@ def to_4h(bars: list[Bar]) -> list[Bar]:
 
 class Yahoo(Plugin):
     id, name, prefix, rate = "yahoo", "Yahoo Finance (yfinance)", "YAHOO", 0.5
+    repairable = False   # market sessions
     page_minutes = 7 * 1440
     recent_1m = 29 * DAY
 

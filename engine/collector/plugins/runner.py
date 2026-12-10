@@ -57,9 +57,10 @@ def _start_of(cfg: dict) -> int:
     return int(datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
 
 
-def catch_up(pid: str, cfg: dict, sym: str, stop) -> int:
+def catch_up(pid: str, cfg: dict, sym: str, stop) -> tuple[int, bool]:
     """The 1m bars after the newest one (from the start setting the first time; older higher-timeframe candles where
-    1m does not go back); 1h / 4h / 1D aggregated from them. Returns the bars written."""
+    1m does not go back); 1h / 4h / 1D aggregated from them. Returns the bars written and whether it reached now
+    (MAX_PAGES per pass: a long history takes several passes)."""
     P, m = PLUGINS[pid], pid
     now = int(time.time()) // 60 * 60
     last = _last("backtest_1m_klines", "timestamp", sym, m)
@@ -88,7 +89,7 @@ def catch_up(pid: str, cfg: dict, sym: str, stop) -> int:
             start = min(now, start + P.page_minutes * 60)
     if n:
         core._aggregate(sym, _ts(max(agg_from, last + 60 if last else agg_from)), _ts(now), m)
-    return n
+    return n, start >= now - 60
 
 
 def load_funding(pid: str, cfg: dict, sym: str, stop) -> int:
@@ -104,12 +105,17 @@ def load_funding(pid: str, cfg: dict, sym: str, stop) -> int:
         core._insert({"funding_rates": [{"symbol": sym, "funding_time": _ts(t // 60 * 60), "funding_rate": f, "mark_price": 0.0} for t, f in rows]}, m)
         n += len(rows)
         since = rows[-1][0]
-    if n:   # the mark price at the settlement: the minute's open
-        core._client().execute(
-            f"INSERT INTO {core._t('funding_rates', m)} SELECT f.symbol, f.funding_time, f.funding_rate, k.open FROM "
-            f"{core._t('funding_rates', m)} AS f FINAL INNER JOIN {core._t('backtest_1m_klines', m)} AS k FINAL "
-            f"ON k.symbol = f.symbol AND k.timestamp = f.funding_time WHERE f.symbol = {{s:String}} AND f.mark_price = 0", {"s": sym})
+    if n:
+        mark_prices(m, sym)
     return n
+
+
+def mark_prices(m: str, sym: str) -> None:
+    """The mark price at the settlements that have none: the minute's open."""
+    core._client().execute(
+        f"INSERT INTO {core._t('funding_rates', m)} SELECT f.symbol, f.funding_time, f.funding_rate, k.open FROM "
+        f"{core._t('funding_rates', m)} AS f FINAL INNER JOIN {core._t('backtest_1m_klines', m)} AS k FINAL "
+        f"ON k.symbol = f.symbol AND k.timestamp = f.funding_time WHERE f.symbol = {{s:String}} AND f.mark_price = 0", {"s": sym})
 
 
 # ------------------------------------------------------------------ the data source
@@ -181,15 +187,22 @@ def _loop(pid: str, stop) -> None:
             if not syms:
                 raise PluginError("no symbols: list them in the settings")
             _status(pid, state="catching up", symbols=syms, error="")
+            complete = True
             for sym in syms:
                 if stop.is_set():
                     return
-                n = catch_up(pid, cfg, sym, stop)
+                n, done = catch_up(pid, cfg, sym, stop)
+                complete = complete and done
                 f = load_funding(pid, cfg, sym, stop) if P.capabilities().get("funding") and "funding" in (cfg.get("datasets") or ["klines", "funding"]) else 0
                 with _lock:
                     _st[pid]["bars"] += n
                     _st[pid]["funding"] += f
             _status(pid, source=register(pid, cfg, syms))
+            if not complete:   # the history is not loaded up to now yet: the next pass goes on (no live bars before:
+                continue       # the catch-up goes on from the newest bar, so a live bar would leave the rest a hole)
+            from .. import repair
+            if P.repairable and repair.mode(core.settings(), pid) == "auto" and repair.due(pid):
+                repair.kick(pid, repair.PluginSource(pid, cfg), syms)
             live = P.capabilities().get("live") == "ws" and cfg.get("live", True)
             key = (tuple(syms), live)
             if live and (ws is None or not ws["t"].is_alive() or ws_key != key):
@@ -241,8 +254,10 @@ def _key(s: dict, pid: str) -> str:
 
 
 def stop_all() -> None:
-    for th in _threads.values():
+    from .. import repair
+    for pid, th in _threads.items():
         th["stop"].set()
+        repair.stop(pid)
     _threads.clear()
 
 
@@ -254,4 +269,5 @@ def status() -> dict:
         out[pid]["capabilities"] = P.capabilities()
         out[pid]["needs"] = list(P.needs)
         out[pid]["name"] = P.name
+        out[pid]["repairable"] = P.repairable
     return out

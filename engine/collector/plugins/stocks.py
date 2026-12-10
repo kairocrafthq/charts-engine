@@ -32,6 +32,7 @@ def parse_polygon(res: dict) -> list[Bar]:
 
 class Alpaca(Plugin):
     id, name, prefix, rate = "alpaca", "Alpaca", "ALPACA", 2.0
+    repairable = False   # market sessions
     needs = ("key", "secret")
     page_minutes = 10000
 
@@ -54,6 +55,7 @@ class Alpaca(Plugin):
 
 class Polygon(Plugin):
     id, name, prefix, rate = "polygon", "Polygon / Massive", "POLYGON", 5 / 60
+    repairable = False   # stocks and forex have sessions (its crypto too would be asked minute by minute)
     needs = ("key",)
     page_minutes = 50000
 

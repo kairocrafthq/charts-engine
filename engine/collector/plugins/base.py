@@ -16,6 +16,8 @@ A plugin defines:
   funding(cfg, symbol, start)       funding settlements after `start`: [(t, rate)] (one page), if it has them
   deep(cfg, symbol, tf, start, end) older history on a higher timeframe (1h / 4h / 1D) where 1m does not go back
   live(cfg, symbols, on_bar, alive) a websocket loop calling on_bar(symbol, Bar) for each closed 1m bar ("ws")
+  repairable                        the gap repair (../repair.py) may fill holes from klines(): False for markets with
+                                    sessions (stocks), whose closed hours and minutes without trades look like holes
 """
 import json
 import threading
@@ -85,6 +87,7 @@ class Plugin:
     needs: tuple = ()
     page_minutes = 1000      # minutes per klines() request
     recent_1m = 0            # seconds of 1m history the source keeps (0: all); older history from deep()
+    repairable = True        # continuous markets (crypto): holes in the 1m bars are missing data
 
     def __init__(self):
         self.throttle = Throttle(self.rate)

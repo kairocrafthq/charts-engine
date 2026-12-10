@@ -32,6 +32,10 @@ TABLES = {
     # price, for the trades symbols, kept as long (no live: Vision's next day)
     "book_depth": "(symbol LowCardinality(String), timestamp DateTime, percentage Float64, depth Float64, notional Float64) "
                   "ENGINE = ReplacingMergeTree PARTITION BY toYYYYMMDD(timestamp) ORDER BY (symbol, timestamp, percentage)",
+    # the gap repair (repair.py): ranges the source did not have when asked (an outage, minutes without trades), so they
+    # are not asked again; dataset klines or funding
+    "collector_gaps": "(symbol LowCardinality(String), dataset LowCardinality(String), start_time DateTime, end_time DateTime, "
+                      "minutes UInt32, checked_at DateTime) ENGINE = ReplacingMergeTree(checked_at) ORDER BY (symbol, dataset, start_time)",
     # every Vision file loaded (its ETag: a re-published file is loaded again)
     "collector_files": "(path String, etag String, rows UInt64, loaded_at DateTime) "
                        "ENGINE = ReplacingMergeTree(loaded_at) ORDER BY path",

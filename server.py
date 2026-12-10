@@ -414,7 +414,11 @@ class Handler(BaseHTTPRequestHandler):
                 collector.start_loop()   # the loop stays, idle ("off") until started again
                 return self._json(collector.status())
             if method == "GET" and what == "coverage":
-                return self._json(collector.coverage(_symbol(q.get("symbol")).split(":")[-1], int(q.get("days") or 90)))
+                return self._json(collector.coverage(_symbol(q.get("symbol")).split(":")[-1], int(q.get("days") or 90),
+                                                     str(q.get("source") or "")))
+            if method == "POST" and what == "repair":   # the gap repair, now (whole history): a symbol or all
+                b = self._body()
+                return self._json(collector.repair_now(str(b.get("source") or ""), str(b.get("symbol") or "").strip()))
             if method == "POST" and what == "refetch":
                 b = self._body()
                 return self._json({"files": collector.refetch(str(b.get("symbol") or "").upper(), str(b.get("from") or "")[:10],

@@ -37,7 +37,7 @@ OPTION_SYMBOLS = ["BTCBVOLUSDT", "ETHBVOLUSDT"]
 for _pid, _P in PLUGINS.items():
     MARKETS[_pid] = {"suffix": f"_{_pid}", "provider": None, "stream": None, "prefix": _P.prefix, "name": f"{_P.name} (collector)", "plugin": True}
 MASK = "••••••"   # a stored API key / secret as the settings show it
-PLUGIN_KEYS = ("enabled", "symbols", "top_n", "start", "live", "exchange", "key", "secret", "feed", "rate", "datasets")
+PLUGIN_KEYS = ("enabled", "symbols", "top_n", "start", "live", "exchange", "key", "secret", "feed", "rate", "datasets", "repair")
 
 
 def market_of(symbol: str) -> str:
@@ -50,6 +50,8 @@ DEFAULTS = {
     "enabled": False, "database": "", "datasets": ["klines", "funding", "metrics", "liquidations"],
     "universe": "top", "top_n": 50, "symbols": [], "start": "", "live": True, "parallel": 3,
     "ceiling_busy": 0.3, "ceiling_idle": 0.6, "register_source": True,
+    # gap repair (repair.py): "auto" (recommended: hourly) or "manual" (from the engine's page)
+    "repair": "auto",
     # the trades dataset (footprint on history): only these symbols (aggTrades are large), kept this many days
     "trades_symbols": [], "trades_days": 30,
     # markets: um (USDT-M futures), cm (COIN-M futures: cm_symbols, empty = every perpetual), options (BVOL index)
@@ -107,6 +109,8 @@ def save_settings(patch: dict) -> dict:
             v = [m for m in MARKETS if m in v and not MARKETS[m].get("plugin")] or ["um"]
         elif k == "plugins":
             v = _plugin_settings(cur.get("plugins") or {}, v)
+        elif k == "repair" and v not in ("auto", "manual"):
+            raise ValueError("repair: auto or manual")
         elif k == "universe" and v not in ("top", "all", "list"):
             raise ValueError("universe: top, all or list")
         elif k in ("top_n", "parallel"):
@@ -122,9 +126,11 @@ def save_settings(patch: dict) -> dict:
                 raise ValueError("database: letters, digits and _")
         new[k] = v
     localstore.upsert("collector", [{"id": "settings", **new}])
-    if not new["enabled"]:   # paused: the plugins stop now (not at the run loop's next pass)
+    if not new["enabled"]:   # paused: the plugins and the repairs stop now (not at the run loop's next pass)
         from .plugins import runner
+        from . import repair
         runner.stop_all()
+        repair.stop()
     _wake.set()
     return new
 
@@ -161,6 +167,11 @@ def _plugin_settings(cur: dict, patch: dict) -> dict:
                 v = str(v).strip().lower()
                 if v and not v.replace("_", "").isalnum():
                     raise ValueError("exchange: a CCXT exchange id (e.g. kraken)")
+            elif k == "repair":
+                if v not in ("auto", "manual"):
+                    raise ValueError("repair: auto or manual")
+                if not PLUGINS[pid].repairable:
+                    raise ValueError(f"{PLUGINS[pid].name}: no gap repair (market sessions: closed hours look like gaps)")
             elif k == "feed" and v not in ("iex", "sip"):
                 raise ValueError("feed: iex or sip")
             elif k == "datasets":
@@ -798,6 +809,7 @@ def _run() -> None:
                 _st["state"] = "catching up"
                 catch_up(s, syms)
                 _st["state"] = "live" if s["live"] else "idle"
+                _repair_auto(s, syms)
                 # every few minutes (or on a stream's reconnect): new Vision files (reconcile), the current bars'
                 # aggregates, the minutes a stream missed
                 for _ in range(60):
@@ -823,6 +835,43 @@ def _run() -> None:
         _wake.clear()
 
 
+def _repair_auto(s: dict, syms: list[str]) -> None:
+    """The hourly gap repair of Binance's markets (repair.py), in its own thread, once the backfill has nothing left:
+    before that, the days Vision has not loaded yet would look like holes."""
+    from . import repair
+    if repair.mode(s, repair.BINANCE) == "auto" and not _st["queue"] and repair.due(repair.BINANCE):
+        repair.kick(repair.BINANCE, repair.BinanceSource(s), [x for x in syms if MARKETS[market_of(x)]["provider"]])
+
+
+def repair_now(source: str, symbol: str = "") -> dict:
+    """A repair pass started from the engine's page (whole history; the symbol's, or every symbol's of the source)."""
+    from . import repair
+    from .plugins import runner
+    s = settings()
+    if not repair.repairable(source):
+        raise ValueError("this source has no gap repair (market sessions: closed hours look like gaps)")
+    if not s["enabled"] or _st["state"] in ("off", "waiting", "paused"):
+        raise ValueError("the collector is not running")
+    if source == repair.BINANCE:
+        if _st["queue"] or _st["state"] == "backfilling":
+            raise ValueError("the backfill is still loading Binance Vision's files: repair once it is done")
+        syms = [x for x in (_st["symbols"] or []) if MARKETS[market_of(x)]["provider"]]
+        src = repair.BinanceSource(s)
+    else:
+        cfg = plugin_cfg(s, source)
+        if not cfg.get("enabled"):
+            raise ValueError("this source is not on")
+        syms = (runner.status().get(source) or {}).get("symbols") or runner.stored_symbols(source, cfg)
+        src = repair.PluginSource(source, cfg)
+    if symbol:
+        if symbol not in syms:
+            raise ValueError(f"{symbol} is not one of this source's symbols")
+        syms = [symbol]
+    if not repair.kick(source, src, syms, full=True, manual=True):
+        raise ValueError("a repair of this source is running")
+    return repair.status().get(source) or {"state": "running"}
+
+
 def start_loop() -> None:
     if _threads.get("collector") and _threads["collector"].is_alive():
         return
@@ -837,7 +886,9 @@ def stop() -> None:
     _stop.set()
     _wake.set()
     from .plugins import runner
+    from . import repair
     runner.stop_all()
+    repair.stop()
     for t in list(_threads.values()):
         t.join(timeout=10)
     _threads.clear()
@@ -864,7 +915,7 @@ def overview() -> list[dict]:
                 "SELECT table, sum(rows) AS rows, sum(bytes_on_disk) AS bytes FROM system.parts WHERE active AND database = {d:String} GROUP BY table",
                 {"d": db})}
             for t in schema.TABLES:
-                if t == "collector_files" or t not in parts:
+                if t in ("collector_files", "collector_gaps") or t not in parts:
                     continue
                 tc = "funding_time" if t == "funding_rates" else "timestamp"
                 r = _client().query(f"SELECT uniqExact(symbol) AS symbols, toUnixTimestamp(min({tc})) AS first, toUnixTimestamp(max({tc})) AS last FROM {_t(t, m)}")[0]
@@ -878,16 +929,26 @@ def overview() -> list[dict]:
     return out
 
 
-def coverage(symbol: str, days: int = 90) -> dict:
-    """1m bars per day of a symbol (1440 = complete) and the gap days."""
+def coverage(symbol: str, days: int = 90, source: str = "") -> dict:
+    """1m bars per day of a symbol (1440 = complete), the gap days, and for the gap repair (repair.py): the holes left
+    and the minutes the source did not have either. source: "" / binance (the market from the symbol) or a plugin."""
+    from . import repair
+    if source in ("", repair.BINANCE):
+        m, source = market_of(symbol), repair.BINANCE
+    elif source in PLUGINS:
+        m = source
+    else:
+        raise ValueError("source: binance or a source plugin")
     rows = _client().query(
-        f"SELECT toString(toDate(timestamp)) AS day, count() AS n FROM {_t('backtest_1m_klines', market_of(symbol))} FINAL "
+        f"SELECT toString(toDate(timestamp)) AS day, count() AS n FROM {_t('backtest_1m_klines', m)} FINAL "
         f"WHERE symbol = {{s:String}} AND timestamp >= now() - INTERVAL {int(days)} DAY GROUP BY day ORDER BY day",
         {"s": symbol})
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     have = {r["day"]: int(r["n"]) for r in rows}
+    rep = {"repairable": repair.repairable(source) and bool(MARKETS[m].get("provider") or MARKETS[m].get("plugin")),
+           "source": source, "holes": 0, "missing": 0, "unfillable": 0}
     if not have:
-        return {"symbol": symbol, "days": [], "gaps": []}
+        return {"symbol": symbol, "days": [], "gaps": [], **rep}
     first = min(have)
     d = datetime.strptime(first, "%Y-%m-%d")
     out, gaps = [], []
@@ -899,7 +960,12 @@ def coverage(symbol: str, days: int = 90) -> dict:
             gaps.append(k)
         d += timedelta(days=1)
     out.append({"day": today, "bars": have.get(today, 0)})
-    return {"symbol": symbol, "days": out, "gaps": gaps}
+    since = int(datetime.strptime(first, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+    holes = [h for h in repair.find(m, symbol, since) if h[1] <= time.time() - repair.SETTLE]
+    gone = [(a, b) for a, b in repair.known(m, symbol, "klines") if b > since]
+    left = repair.subtract(holes, gone)
+    rep.update(holes=len(left), missing=repair.minutes(left), unfillable=repair.minutes(gone))
+    return {"symbol": symbol, "days": out, "gaps": gaps, **rep}
 
 
 def refetch(symbol: str, start: str, end: str) -> int:
@@ -950,7 +1016,8 @@ def status() -> dict:
     from . import terms as _terms
     u = live.usage().get(PROVIDER) or {}
     from .plugins import runner
-    return {**st, "settings": _masked(s), "plugins": runner.status(), "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
+    from . import repair
+    return {**st, "settings": _masked(s), "plugins": runner.status(), "repair": repair.status(), "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
             "errors": list(_errors)[:20], "overview": overview() if st["state"] not in ("off",) else [],
             "budget": {"used": u.get("used", 0) if time.time() - u.get("at", 0) < 60 else 0,
                        "limit": live.PROVIDERS[PROVIDER]["weight_limit"], "ceiling": _ceiling(),

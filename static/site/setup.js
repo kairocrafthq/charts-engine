@@ -68,7 +68,8 @@ const colApi = {
   acceptTerms: () => call('POST', 'admin/collector/terms', { accept: true }),
   start: () => call('POST', 'admin/collector/start', {}),
   pause: () => call('POST', 'admin/collector/pause', {}),
-  coverage: (symbol, days = 90) => call('GET', `admin/collector/coverage?symbol=${encodeURIComponent(symbol)}&days=${days}`),
+  coverage: (symbol, days = 90, source = '') => call('GET', `admin/collector/coverage?symbol=${encodeURIComponent(symbol)}&days=${days}&source=${encodeURIComponent(source)}`),
+  repair: (source, symbol = '') => call('POST', 'admin/collector/repair', { source, symbol }),
   refetch: (symbol, from, to) => call('POST', 'admin/collector/refetch', { symbol, from, to }),
   dropData: () => call('DELETE', 'admin/collector/data'),
 };

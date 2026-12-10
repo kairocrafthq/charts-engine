@@ -482,7 +482,15 @@ Your own data sources can point at other tables and columns (admin → Data sour
 | `book_depth` | order book snapshots every 30 s: depth and notional within ±0.2 … 5 % (Vision bookDepth, the trades symbols) |
 | `footprint_1m` | per minute and price: takers' volume bought / sold (the collector's trades, for its trades symbols): footprint on history |
 
-`live_1m_klines`, when it exists, gives the screener today's bars.
+`live_1m_klines`, when it exists, gives the screener today's bars. `collector_gaps` lists the ranges a source did not
+have when the gap repair asked for them.
+
+**Gap repair.** Binance Vision's files and the live streams can leave minutes missing inside the history. The
+collector finds those holes (and missing funding settlements) and fills them from the source's REST API, within its
+share of the API limits; what the source does not have either (an outage, minutes without trades) is recorded and not
+asked again. Each source has its own setting on the engine's page: **automatic** (recommended: every hour) or
+**manual** (Coverage → *Repair*). Binance, Bybit, OKX, Hyperliquid and CCXT can be repaired; Alpaca, Polygon and Yahoo
+cannot (their markets have sessions, so closed hours look like holes).
 
 The other markets have the same tables in their own databases, each with its own data source:
 
