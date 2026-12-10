@@ -286,8 +286,6 @@ no network at all; the backtester has no published port and is reached only by t
 Docker does not limit outbound traffic by itself. To enforce the list above, put the engine behind your firewall or
 an egress proxy that allows only these hosts.
 
-Your exchange API keys never reach the engine: real orders go from your browser, and paper trading is simulated.
-
 ## What the app in your browser can do with your engine
 
 The app (charts.kairocraft.io) is JavaScript that our cloud serves; it runs in your browser and calls your engine's
@@ -300,7 +298,7 @@ JavaScript can use your engine's API as your open app does. What that API gives:
 |---|---|
 | read market data: symbols, bars, order flow, quotes (`/api/symbols`, `/api/bars`, `/api/flow`, …) | change the engine's settings: data sources, collector, exchange budget and access need you to **sign in on the engine's own page** (a token bound to this engine; the app's token gets 403) |
 | run the screener, backtests and the optimizer on that data | read a stored password, API key or tunnel token: the API returns only whether one is set (they are encrypted with `SECRET_KEY`) |
-| place **paper** orders (simulated, at the last price) | trade on an exchange: your exchange API keys are never on the engine; real orders go from your browser |
+| place **paper** orders (simulated, at the last price) | place orders on an exchange: the engine holds no exchange account keys |
 | read the engine's status and licence | run commands, read or write files, or send its own SQL: the queries are fixed, on the tables you mapped |
 
 Custom indicators (yours, or ones you added from the community list) run in the jsworker, which has no network.
