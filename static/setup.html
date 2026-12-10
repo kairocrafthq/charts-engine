@@ -10,12 +10,12 @@
 </head>
 <body>
 <header class="top"><div class="wrap top-in"><span class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17l6-7 4 4 9-11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>User Engine</span></span>
-<nav class="nav"><a href="/app" data-testid="setup-open-app">Open the app</a></nav></div></header>
+<nav class="nav"><a class="btn" href="/app" data-testid="setup-open-app">Open the app</a></nav></div></header>
 <main id="main" class="wrap band first">
 <h1>Set up this User Engine</h1>
-<p class="lead measure">The engine serves your market data, screener, backtests and 24/7 alerts from this machine. It needs
+<p class="lead page-lead">The engine serves your market data, screener, backtests and 24/7 alerts from this machine. It needs
 the cloud, a pairing with your account and a licence; ClickHouse holds the market history.</p>
-<ol class="checks measure" data-testid="setup-checks">
+<ol class="checks" data-testid="setup-checks">
 <li data-check="cloud"><span class="dot"></span><div><strong>The cloud</strong><div class="muted small" data-testid="setup-cloud">…</div></div></li>
 <li data-check="paired"><span class="dot"></span><div><strong>Paired with your account</strong><div class="muted small" data-testid="setup-paired">…</div></div></li>
 <li data-check="licence"><span class="dot"></span><div><strong>Licence</strong><div class="muted small" data-testid="setup-licence">…</div></div></li>
@@ -25,23 +25,23 @@ the cloud, a pairing with your account and a licence; ClickHouse holds the marke
 </ol>
 <section id="settings" hidden data-testid="setup-settings">
 <h2>Settings</h2>
-<div id="signed-out">
+<div id="signed-out" class="panel">
 <p class="measure">The engine's settings (its data sources: your ClickHouse servers and their tables; its market data collector) are changed here, signed in with
 the account the engine is paired with.</p>
 <button class="btn primary" id="signin" type="button" data-testid="setup-signin">Sign in with your account</button>
 </div>
 <div id="signed-in" hidden>
-<p class="small"><span data-testid="setup-signed-in"></span> · <a href="#" id="signout" data-testid="setup-signout">Sign out</a></p>
-<h3>Data sources</h3>
-<div id="ds" class="ds-root" data-testid="setup-ds"></div>
-<h3>Market data collector</h3>
+<p class="small who"><span data-testid="setup-signed-in"></span> <a href="#" id="signout" data-testid="setup-signout">Sign out</a></p>
+<div class="panel"><h3>Data sources</h3>
+<div id="ds" class="ds-root" data-testid="setup-ds"></div></div>
+<div class="panel"><h3>Market data collector</h3>
 <p class="help measure">Fills the engine's ClickHouse with market history (Binance Vision files, then the exchange's
 REST API and streams), into tables of its own.</p>
-<div id="collector"></div>
-<h3>Access from other devices</h3>
+<div id="collector"></div></div>
+<div class="panel"><h3>Access from other devices</h3>
 <p class="help measure">Optional: an address your phone or another computer reaches this engine at, for its features
 there (the screener, backtests, its history). The rest of the app works on every device without it.</p>
-<div id="access"></div>
+<div id="access"></div></div>
 </div>
 </section>
 <section id="pair" class="measure" hidden>
@@ -52,7 +52,7 @@ there (the screener, backtests, its history). The rest of the app works on every
 </ol>
 <p class="small" id="token-note" hidden data-testid="setup-token-note">This engine pairs only through the setup link
 the installer printed (it ends in <code>?token=…</code>). Lost it? <code>grep SETUP_TOKEN .env</code> in the engine's folder.</p>
-<form id="pair-form" class="pair-form">
+<form id="pair-form" class="pair-form panel">
 <label for="code">Pairing code</label>
 <input id="code" name="code" autocomplete="one-time-code" placeholder="ABCD-EFGH" maxlength="9" required data-testid="setup-code">
 <label for="name">Name of this engine</label>
