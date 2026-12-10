@@ -230,9 +230,11 @@ address you give it in the app.
 | `CLOUD_URL` | `https://api.charts.kairocraft.io` | the cloud API the engine pairs with |
 | `CLOUD_PUBLIC_URL` | `https://charts.kairocraft.io` | the app, for the engine page's sign-in |
 | `ALLOWED_ORIGINS` | `https://charts.kairocraft.io` | the app's origin (CORS; comma separated) |
-| `SETUP_TOKEN` | – | the setup page pairs only with it (the installer makes one) |
+| `SETUP_TOKEN` | – | the setup page pairs only with it (the installer makes one; without it the engine makes one at its first start, keeps it in `ENGINE_DATA_DIR/setup-token` and prints the setup link) |
 | `ENGINE_KEY` | – | an engine key made in the app, instead of pairing on the setup page |
 | `CH_URL`, `CH_USER`, `CH_PASSWORD`, `CH_MARKET_DB` | bundled ClickHouse, `default` | the market data |
+| `TRUST_PROXY` | – | `1` behind a reverse proxy (the installer sets it with `ENGINE_DOMAIN`): client addresses for the rate limits come from `X-Forwarded-For` |
+| `AUTH_RATE_LIMIT` | `20` | pairing tries on the setup page per address in 5 minutes |
 | `ENGINE_BIND`, `ENGINE_PORT` | `127.0.0.1`, `8090` | where it listens (Compose) |
 | `ENGINE_DATA_DIR` | `/data` | its own state: the key, the licence, data sources, collector and access settings |
 | `SECRET_KEY` / `SECRET_KEY_FILE` | – (the installer makes one in `.env`) | encrypts the data sources' passwords and the API keys / tunnel tokens you enter (Fernet); not in the data volume. `SECRET_KEY_FILE`: a file with it, e.g. a Docker secret |
@@ -248,7 +250,8 @@ browser (the app) ──bearer JWT──▶ engine ──▶ ClickHouse (market 
 
 - **Users** come as short-lived access tokens (EdDSA JWTs). The cloud signs them and the engine checks them against
   the cloud's public keys (`engine/tokens.py`). The engine has no users table and serves only its own account (the
-  users of its engine key).
+  users of its engine key). Refused tokens are limited per address (60 in 5 minutes, then 429); while the cloud's
+  keys cannot be fetched it answers 503.
 - **Licence**: the cloud signs a licence JWT for a paired engine on a plan with User Engines. It is bound to the
   engine's key and renewed every hour (`engine/licence.py`). Without a valid licence the engine serves nothing
   except its version, the setup page and pairing, and its loops stop. The backtester checks the licence on every
