@@ -176,7 +176,7 @@ docker run -d --name engine-backtester --restart unless-stopped \
   --network kairocraft-engine --network-alias backtester \
   --read-only --tmpfs /cache:uid=10001,gid=10001 --cap-drop ALL --security-opt no-new-privileges \
   --memory 1500m --pids-limit 64 \
-  -e CLOUD_URL=https://api.charts.kairocraft.io \
+  -e CLOUD_URL=https://charts.kairocraft.io \
   $IMG-backtester:$VERSION
 
 # engine: listens on this computer only (127.0.0.1), read-only, no capabilities, unprivileged (10001; group 65534
@@ -186,7 +186,7 @@ docker run -d --name engine --restart unless-stopped \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --group-add 65534 \
   -p 127.0.0.1:8090:8080 \
   -v engine-data:/data -v engine-jsrun:/run/jsrun \
-  -e CLOUD_URL=https://api.charts.kairocraft.io -e CLOUD_PUBLIC_URL=https://charts.kairocraft.io \
+  -e CLOUD_URL=https://charts.kairocraft.io -e CLOUD_PUBLIC_URL=https://charts.kairocraft.io \
   -e ALLOWED_ORIGINS=https://charts.kairocraft.io -e SETUP_TOKEN=<a random string> \
   -e CH_URL=http://<your-clickhouse>:8123 -e CH_USER=<user> -e CH_PASSWORD=<password> \
   -e SECRET_KEY=<a long random string, kept: it encrypts the passwords and API keys you enter> \
@@ -227,7 +227,7 @@ address you give it in the app.
 
 | Variable | Default | |
 |---|---|---|
-| `CLOUD_URL` | `https://api.charts.kairocraft.io` | the cloud API the engine pairs with |
+| `CLOUD_URL` | `https://charts.kairocraft.io` | the cloud API the engine pairs with |
 | `CLOUD_PUBLIC_URL` | `https://charts.kairocraft.io` | the app, for the engine page's sign-in |
 | `ALLOWED_ORIGINS` | `https://charts.kairocraft.io` | the app's origin (CORS; comma separated) |
 | `SETUP_TOKEN` | – | the setup page pairs only with it (the installer makes one; without it the engine makes one at its first start, keeps it in `ENGINE_DATA_DIR/setup-token` and prints the setup link) |

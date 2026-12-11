@@ -20,7 +20,7 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: 8080
-      CLOUD_URL: ${CLOUD_URL:-https://api.charts.kairocraft.io}
+      CLOUD_URL: ${CLOUD_URL:-https://charts.kairocraft.io}
       ENGINE_KEY: ${ENGINE_KEY:-}
       SETUP_TOKEN: ${SETUP_TOKEN:-}   # pairing needs it (the installer prints the link; else made in /data/setup-token)
       # behind the caddy profile, a tunnel or Tailscale Serve: the client's address from X-Forwarded-For (one proxy),
@@ -76,7 +76,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
-      CLOUD_URL: ${CLOUD_URL:-https://api.charts.kairocraft.io}   # its licence check reads the cloud's public keys
+      CLOUD_URL: ${CLOUD_URL:-https://charts.kairocraft.io}   # its licence check reads the cloud's public keys
     mem_limit: ${BACKTESTER_MEMORY:-1500m}
     pids_limit: 64
     restart: unless-stopped
