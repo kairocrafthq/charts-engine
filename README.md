@@ -124,7 +124,7 @@ passwords and API keys you enter later), starts the engine with its own ClickHou
 
 | | Command (in the terminal, in `~/kairocraft-engine`; on Windows in Ubuntu) |
 |---|---|
-| Update | download the newer release's `install.sh` and run it (it keeps `.env`, the pairing and the data); the images are pinned by digest, so `docker compose pull` alone does not change them |
+| Update | download the newer release's `install.sh` and run it (it keeps `.env`, the pairing and the data); the images are pinned by digest, so `docker compose pull` alone does not change them. When there is one, the engine's setup page and the app (user menu → *User Engine…*) show it with these steps |
 | Stop / start | `docker compose stop` / `docker compose start` |
 | Logs | `docker compose logs -f engine` |
 | Remove | `docker compose down -v` (deletes the data too), delete the folder, revoke the engine in the app |
@@ -269,8 +269,9 @@ browser (the app) ──bearer JWT──▶ engine ──▶ ClickHouse (market 
 ## Network: what the engine connects to
 
 The engine opens connections only to the hosts below, and only when the feature that needs them is on. There is no
-telemetry, no analytics, no update check and no connection to your local network other than the ClickHouse servers
-you configure. You can check this in the source: the exchanges' addresses are in `engine/live.py`,
+telemetry, no analytics, no update check of its own (the cloud's answer to its hourly licence renewal names a newer
+release, if there is one: the setup page then shows it with the update steps) and no connection to your local network
+other than the ClickHouse servers you configure. You can check this in the source: the exchanges' addresses are in `engine/live.py`,
 `engine/collector/` and `backtester/bt/live.py`, the tunnels in `engine/access.py`; the cloud, ClickHouse and the
 backtester are the addresses you set (`CLOUD_URL`, `CH_URL` and your data sources, `BACKTESTER_URL`).
 

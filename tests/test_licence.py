@@ -208,6 +208,26 @@ class Offline(unittest.TestCase):
         finally:
             cloudrpc._call_cloud = orig
 
+    def test_renewal_names_a_newer_release(self):
+        """The cloud's renewal answer names a newer release (the setup page's update notice); up to date: none."""
+        orig = cloudrpc._call_cloud
+        rel = {"latest": "9.9.9", "current": "0.9.0", "note": "n", "notes_url": "u", "installer": "i",
+               "steps": [{"text": "t", "cmd": "c"}], "warning": "w", "available": True, "extra": "dropped"}
+        try:
+            cloudrpc._call_cloud = lambda *a, **k: {"token": token(), "exp": 0, "update": rel}
+            self.assertTrue(licence.renew_now())
+            u = licence.update()
+            self.assertEqual((u["latest"], u["steps"][0]["cmd"]), ("9.9.9", "c"))
+            self.assertNotIn("extra", u)
+            cloudrpc._call_cloud = lambda *a, **k: {"token": token(), "exp": 0, "update": None}
+            self.assertTrue(licence.renew_now())
+            self.assertIsNone(licence.update())
+            cloudrpc._call_cloud = lambda *a, **k: {"token": token(), "exp": 0}   # an older cloud: no field
+            self.assertTrue(licence.renew_now())
+            self.assertIsNone(licence.update())
+        finally:
+            cloudrpc._call_cloud = orig
+
 
 if __name__ == "__main__":
     unittest.main()

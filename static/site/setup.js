@@ -29,10 +29,30 @@ async function load() {
   const k = s.secrets || {};
   set('secrets', k.key === 'env' || k.key === 'file', k.key === 'env' ? 'SECRET_KEY (outside the data volume)' : k.key === 'file' ? 'SECRET_KEY_FILE (outside the data volume)' : (k.warning || ''));
   $('[data-testid=setup-version]').textContent = `API ${s.api} · build ${s.build || '?'}`;
+  updateNote(s.update, s.build);
   // the app is the cloud's (this engine answers no /app)
   if (s.cloud_public_url) $('[data-testid=setup-open-app]').href = `${s.cloud_public_url}/app`;
   status = s;
   settings();
+}
+
+// ---- a newer release (the cloud names it with each licence renewal): what changed and how to update, step by step
+function updateNote(u, build) {
+  const box = $('#update');
+  box.hidden = !u;
+  if (!u) return;
+  const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  const steps = h('ol', { className: 'update-steps' }, ...u.steps.map((st) => h('li', {}, h('div', {}, st.text),
+    ...(st.cmd ? [h('div', { className: 'update-cmd' }, h('pre', {}, h('code', {}, st.cmd)),
+      h('button', { className: 'btn small', type: 'button', textContent: 'Copy', onclick: async (e) => {
+        try { await navigator.clipboard.writeText(st.cmd); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select and copy'; }
+      } }))] : []))));
+  box.replaceChildren(
+    h('h2', { textContent: `User Engine ${u.latest} is available` }),
+    h('p', { className: 'muted', textContent: `This engine runs ${build || u.current || 'an older build'}.${u.note ? ' What changed: ' + u.note : ''}` }),
+    h('p', {}, h('a', { href: u.notes_url, target: '_blank', rel: 'noopener', textContent: `Release notes of ${u.latest}` })),
+    h('h3', { textContent: 'How to update' }), steps,
+    h('p', { className: 'small muted', textContent: u.warning || '' }));
 }
 
 // ---- settings: signed in with the cloud account (the engine's owner)

@@ -161,3 +161,13 @@ input[type=checkbox], input[type=radio] { width: auto; padding: 0; accent-color:
 }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 [data-testid=setup-version] { margin-top: 32px; }
+
+/* a newer release: the notice above the checks (setup.js updateNote) */
+.update-note { margin: 32px 0 0; padding: 18px 24px; background: var(--surface); border: 1px solid #ff9800; border-radius: 14px; }
+.update-note h2 { margin: 0 0 6px; font-size: 1.35rem; }
+.update-note h3 { margin: 18px 0 6px; font-size: 1.05rem; }
+.update-steps { padding-left: 1.3em; margin: 0; }
+.update-steps li { margin: 10px 0; }
+.update-cmd { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
+.update-cmd pre { flex: 1; margin: 0; padding: 10px 12px; background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9em; }
+.update-cmd pre code { background: none; padding: 0; border: 0; }

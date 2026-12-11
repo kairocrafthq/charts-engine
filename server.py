@@ -484,7 +484,8 @@ def setup_status() -> dict:
            "engine_id": lic.get("engine_id") or "", "paired": bool(st["paired"] and st["users"]),
            "setup_token": True,   # always needed to pair (config.ensure_setup_token)
            "env_key": bool(st.get("env")), "cloud_error": st.get("error") or "",
-           "licence": {k: lic.get(k) for k in ("ok", "plan", "exp", "error")}}
+           "licence": {k: lic.get(k) for k in ("ok", "plan", "exp", "error")},
+           "update": licence.update()}   # a newer release and how to update (from the cloud's renewal answer)
     try:
         n = ch.app.query("SELECT count() AS n FROM system.tables WHERE database = {d:String}", {"d": config.CH_MARKET_DB})
         out["clickhouse"] = {"ok": True, "tables": int(n[0]["n"]) if n else 0}

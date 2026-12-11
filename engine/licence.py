@@ -194,6 +194,10 @@ def renew_now(reason: str = "") -> bool:
         return False
     with _tlock:
         _tok.update(token=out["token"], claims=claims, error="", at=time.time(), want=False)
+        # a newer release, as the cloud tells it with each renewal (the setup page's notice; the engine itself never
+        # asks GitHub): only the fields the page shows
+        u = out.get("update") if isinstance(out.get("update"), dict) else None
+        _tok["update"] = {k: u.get(k) for k in ("latest", "current", "note", "notes_url", "installer", "steps", "warning")} if u else None
     _note_collect(claims)
     from . import localstore
     localstore.upsert("engine", [{"id": "licence", "token": out["token"], "updated_at": time.time()}])
@@ -244,6 +248,11 @@ def status() -> dict:
         return {"ok": False, "error": f"This User Engine has no valid licence: {_tok['error']}"}
     return {"ok": True, "engine_id": c["sub"], "plan": c["plan"], "exp": c["exp"], "renewed_at": int(_tok["at"]),
             "engines_allowed": c.get("engines_allowed")}
+
+
+def update() -> dict | None:
+    """The newer release the cloud named at the last renewal (None: up to date, or not told)."""
+    return _tok.get("update")
 
 
 def ok() -> bool:
