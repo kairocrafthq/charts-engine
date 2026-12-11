@@ -1,5 +1,13 @@
 # Kairocraft Charts — User Engine
 
+[![tests](https://github.com/kairocrafthq/charts-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/tests.yml)
+[![trivy](https://github.com/kairocrafthq/charts-engine/actions/workflows/trivy.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/trivy.yml)
+[![malware scan](https://github.com/kairocrafthq/charts-engine/actions/workflows/malware.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/malware.yml)
+[![codeql](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml)
+[![bandit](https://github.com/kairocrafthq/charts-engine/actions/workflows/bandit.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/bandit.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/kairocrafthq/charts-engine/badge)](https://scorecard.dev/viewer/?uri=github.com/kairocrafthq/charts-engine)
+[![licence: ELv2](https://img.shields.io/badge/licence-ELv2-blue)](LICENSE)
+
 The User Engine is the part of [Kairocraft Charts](https://charts.kairocraft.io) that runs on your own machine. It
 comes with the Premium plan. It keeps the market history in your ClickHouse and serves it to the app in your browser.
 It also runs what needs that history around the clock:
@@ -324,18 +332,10 @@ engine in the app at any time (it stops serving), and stopping it (`docker compo
 
 ## Security and transparency
 
-[![tests](https://github.com/kairocrafthq/charts-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/tests.yml)
-[![trivy](https://github.com/kairocrafthq/charts-engine/actions/workflows/trivy.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/trivy.yml)
-[![malware scan](https://github.com/kairocrafthq/charts-engine/actions/workflows/malware.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/malware.yml)
-[![codeql](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/codeql.yml)
-[![bandit](https://github.com/kairocrafthq/charts-engine/actions/workflows/bandit.yml/badge.svg)](https://github.com/kairocrafthq/charts-engine/actions/workflows/bandit.yml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/kairocrafthq/charts-engine/badge)](https://scorecard.dev/viewer/?uri=github.com/kairocrafthq/charts-engine)
-[![licence: ELv2](https://img.shields.io/badge/licence-ELv2-blue)](LICENSE)
-
 You run this code on your machine, so you should be able to check what it does. Found a vulnerability? Report it
 privately: [SECURITY.md](SECURITY.md). The source is all here, the images
 are built from it by the public workflow [`images.yml`](.github/workflows/images.yml), and the scans below run in
-public on every change and **every day**.
+public on every change and **every day** (their state: the badges at the top).
 
 ### Verify the release and the images
 
