@@ -80,6 +80,10 @@ def _symbol(v) -> str:
 class Handler(BaseHTTPRequestHandler):
     server_version = "UserEngine"
     protocol_version = "HTTP/1.1"
+    # headers and body are two writes: with Nagle the body waits for the client's delayed ACK (~40 ms a response)
+    disable_nagle_algorithm = True
+    # a client that sends nothing for this long (a half-sent request, an idle keep-alive) is dropped: one thread each
+    timeout = 30
 
     # ------------------------------------------------------------------ plumbing
     def log_message(self, fmt, *args):
