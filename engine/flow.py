@@ -276,7 +276,9 @@ def _tail(kind: str, src, sym: str, after: int) -> list[list]:
             def row(ts):
                 t = int(ts) // 1000
                 return rows.setdefault(t, [t, 0.0, 0.0, 0.0, 0.0, 0.0])
-            start = (after + 1) * 1000
+            # 500 points of 5 minutes from the start: when the stored data ends further back than that (the
+            # collector stopped), the newest 500 (a gap before them), not 500 that end before now
+            start = max(after + 1, int(time.time()) - 499 * 300) * 1000
             for r in live.futures_data("openInterestHist", sym, start):
                 x = row(r["timestamp"]); x[1] = float(r["sumOpenInterest"]); x[2] = float(r["sumOpenInterestValue"])
             for col, ep in ((3, "topLongShortAccountRatio"), (4, "topLongShortPositionRatio"), (5, "globalLongShortAccountRatio")):
@@ -345,6 +347,14 @@ def columns(key: str, tf: str, kind: str, rows: list[list]) -> dict:
         if j < 0 or end - pts[j][0] > stale:
             continue
         for x, f in enumerate(names):
-            v = pts[j][x + 1]
-            out[f][i] = (v if v > 0 else None) if kind in ("metrics", "depth") else v
+            # a field missing from the newest point (the Binance tail's four sources publish a 5-minute point at
+            # different moments, so its last row may have the ratios but no open interest yet): that field's last
+            # value within the stale window, not nothing
+            k = j
+            while k >= 0 and end - pts[k][0] <= stale:
+                v = pts[k][x + 1]
+                if kind not in ("metrics", "depth") or v > 0:
+                    out[f][i] = v
+                    break
+                k -= 1
     return out
