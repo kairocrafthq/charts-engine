@@ -161,7 +161,10 @@ def start_engine() -> None:
                 run_once()
             except RPCError as e:
                 print(f"paper orders: {e}", file=sys.stderr)
-            except Exception:
-                traceback.print_exc(file=sys.stderr)
+            except Exception as e:
+                if getattr(e, "refusal", None) is not None or type(e).__name__ == "LicenceError":
+                    print(f"paper orders: {e}", file=sys.stderr)   # the cloud's refusal: one line, no traceback
+                else:
+                    traceback.print_exc(file=sys.stderr)
             time.sleep(POLL_SECONDS)
     threading.Thread(target=loop, name="paper-orders", daemon=True).start()

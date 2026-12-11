@@ -590,8 +590,17 @@ def _run_screener_alerts(lst: list[dict]) -> int:
         sec = market.TIMEFRAMES.get(sc["spec"].get("tf") or "", 0)
         if a["last_bar"] and sec and time.time() < a["last_bar"] + 2 * sec:
             continue   # no newer bar can have closed yet: no screen run (the backtester is shared with backtests)
+        spec = sc["spec"]
+        u = spec.get("universe") or {}
+        if u.get("type") == "watchlist":   # a saved screen keeps the list's id only: its symbols now, from the cloud
+            wl = next((w for w in store.list_watchlists(a["user_id"]) if w["id"] == u.get("id")), None)
+            if not wl:
+                total += _finish(a, [], a["last_bar"], True, a["message"] or _default_message(a), a["symbol"],
+                                 {"reason": "the screen's watchlist was deleted"})
+                continue
+            spec = {**spec, "universe": {**u, "symbols": [x for x in wl["symbols"] if not str(x).startswith("###")]}}
         try:
-            res = screener.run(a["user_id"], sc["spec"], timeout=60)
+            res = screener.run(a["user_id"], spec, timeout=60)
         except Exception as e:
             print(f"screener alert {a['id']}: {e}", file=sys.stderr)
             continue
