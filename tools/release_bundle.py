@@ -8,7 +8,7 @@
 The tar.gz is deterministic (sorted names, owner 0, the mtime SOURCE_DATE_EPOCH, gzip without a time): the same
 commit and images give the same sha256.
 
-  python3 tools/release_bundle.py --version 0.9.0 --repo kairocrafthq/charts-engine \\
+  python3 tools/release_bundle.py --version 1.0.0 --repo kairocrafthq/charts-engine \\
     --image engine=ghcr.io/kairocrafthq/charts-engine@sha256:… --image jsworker=… --image backtester=… --out dist
 """
 import argparse

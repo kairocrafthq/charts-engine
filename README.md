@@ -151,7 +151,7 @@ The same images and hardening, without the installer.
 The release's `kairocraft-engine-<version>.tar.gz` has the compose files with every image pinned by its digest:
 
 ```sh
-V=<version>   # a release, e.g. 0.9.0
+V=<version>   # a release, e.g. 1.0.0
 curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/download/v$V/kairocraft-engine-$V.tar.gz
 gh attestation verify kairocraft-engine-$V.tar.gz --repo kairocrafthq/charts-engine
 tar -xzf kairocraft-engine-$V.tar.gz && cd kairocraft-engine
@@ -370,7 +370,7 @@ everything it publishes can be checked:
   `apt-get upgrade` (the base image's digest carries Debian's fixes):
 
   ```sh
-  V=<version>   # e.g. 0.9.0
+  V=<version>   # e.g. 1.0.0
   git clone https://github.com/kairocrafthq/charts-engine && cd charts-engine && git checkout v$V
   docker buildx create --name repro --driver docker-container
   export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
