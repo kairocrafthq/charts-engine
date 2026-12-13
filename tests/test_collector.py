@@ -249,3 +249,30 @@ class TermsKept(unittest.TestCase):
                         self.assertIsNone(core.terms_accepted(fresh=True))          # removed, not kept
             finally:
                 cfg.ENGINE_DATA_DIR = old
+
+
+class Universe(unittest.TestCase):
+    """The USDT-M universe: crypto and TradFi USDT perpetuals, never USDC or quarterly contracts."""
+
+    def setUp(self):
+        from engine.collector import core
+        from engine import live
+        self.core, self.live = core, live
+        self.saved = (live.symbols, live._assets, live.tickers)
+        assets = {"BTCUSDT": ("BTC", "USDT", "PERPETUAL"), "XAUUSDT": ("XAU", "USDT", "TRADIFI_PERPETUAL"),
+                  "TSLAUSDT": ("TSLA", "USDT", "TRADIFI_PERPETUAL"), "BTCUSDC": ("BTC", "USDC", "PERPETUAL"),
+                  "BTCUSDT_261225": ("BTC", "USDT", "CURRENT_QUARTER")}
+        live.symbols = lambda prov: list(assets)
+        live._assets = lambda prov: assets
+        live.tickers = lambda prov: {"BTCUSDT": {"qvol": 9}, "XAUUSDT": {"qvol": 5}, "TSLAUSDT": {"qvol": 1}}
+
+    def tearDown(self):
+        self.live.symbols, self.live._assets, self.live.tickers = self.saved
+
+    def test_all_includes_tradfi(self):
+        s = {**self.core.DEFAULTS, "universe": "all"}
+        self.assertEqual(sorted(self.core._um_universe(s)), ["BTCUSDT", "TSLAUSDT", "XAUUSDT"])
+
+    def test_top_ranks_tradfi_by_volume(self):
+        s = {**self.core.DEFAULTS, "universe": "top", "top_n": 2}
+        self.assertEqual(self.core._um_universe(s), ["BTCUSDT", "XAUUSDT"])

@@ -100,7 +100,7 @@ export function collectorPanel(body, api) {
     const f = {
       database: el('input', { value: s.database, 'data-testid': 'col-db', style: { width: '160px' } }),
       start: el('input', { type: 'date', value: s.start, 'data-testid': 'col-from' }),
-      universe: el('select', { 'data-testid': 'col-universe' }, ...[['top', 'Top N by 24h volume'], ['all', 'All USDT perpetuals'], ['list', 'A list']].map(([v, t]) => el('option', { value: v, selected: s.universe === v }, t))),
+      universe: el('select', { 'data-testid': 'col-universe' }, ...[['top', 'Top N by 24h volume'], ['all', 'All USDT perpetuals (crypto and TradFi)'], ['list', 'A list']].map(([v, t]) => el('option', { value: v, selected: s.universe === v }, t))),
       top_n: el('input', { type: 'number', min: 1, max: 1000, value: s.top_n, 'data-testid': 'col-topn', style: { width: '70px' } }),
       symbols: el('input', { value: (s.symbols || []).join(' '), placeholder: 'BTCUSDT ETHUSDT', 'data-testid': 'col-symbols', style: { width: '260px' } }),
       live: el('input', { type: 'checkbox', checked: s.live, 'data-testid': 'col-live' }),

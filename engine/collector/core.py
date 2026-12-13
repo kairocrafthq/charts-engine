@@ -36,6 +36,7 @@ OPTION_SYMBOLS = ["BTCBVOLUSDT", "ETHBVOLUSDT"]
 # the source plugins (phase 5, plugins/): each in its own database, its data source registered by plugins/runner.py
 for _pid, _P in PLUGINS.items():
     MARKETS[_pid] = {"suffix": f"_{_pid}", "provider": None, "stream": None, "prefix": _P.prefix, "name": f"{_P.name} (collector)", "plugin": True}
+PERPETUALS = {("USDT", "PERPETUAL"), ("USDT", "TRADIFI_PERPETUAL")}   # the USDT-M universe's contracts
 MASK = "••••••"   # a stored API key / secret as the settings show it
 PLUGIN_KEYS = ("enabled", "symbols", "top_n", "start", "live", "exchange", "key", "secret", "feed", "rate", "datasets", "repair")
 
@@ -318,7 +319,9 @@ def _um_universe(s: dict) -> list[str]:
         return list(s["symbols"])
     syms = live.symbols(PROVIDER)
     assets = live._assets(PROVIDER) if hasattr(live, "_assets") else {}
-    perp = [x for x in syms if (assets.get(x) or ("", "USDT", "PERPETUAL"))[1:] == ("USDT", "PERPETUAL")]
+    # crypto and TradFi perpetuals (stocks, metals, FX: TRADIFI_PERPETUAL, 24/7 like the rest, in Vision from their
+    # listing day); not the USDC / quarterly contracts
+    perp = [x for x in syms if (assets.get(x) or ("", "USDT", "PERPETUAL"))[1:] in PERPETUALS]
     if s["universe"] == "all":
         return perp
     tick = live.tickers(PROVIDER)
