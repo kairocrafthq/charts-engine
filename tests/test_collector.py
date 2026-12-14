@@ -304,15 +304,17 @@ class BackfillPass(unittest.TestCase):
         self.core._st["pass"] = None
 
     def test_progress_and_eta(self):
-        import time
-        for _ in range(4):
-            self.core._pass_progress(4)
-        self.assertIsNone(self.core._st["pass"]["eta"])          # too few files for an estimate
-        self.core._pass_progress(3)
+        from unittest import mock
+        self.core._st["pass"]["started"] = 1_000_000
+        with mock.patch.object(self.core.time, "time", return_value=1_000_060.0):   # a fixed clock: 60 s in
+            for _ in range(4):
+                self.core._pass_progress(4)
+            self.assertIsNone(self.core._st["pass"]["eta"])          # too few files for an estimate
+            self.core._pass_progress(3)
         p = self.core._st["pass"]
         self.assertEqual((p["files_left"], p["symbols_left"]), (95, 3))
-        # 5 files in 60 s: 95 more take about 1140 s
-        self.assertAlmostEqual(p["eta"] - time.time(), 1140, delta=5)
+        # 5 files in 60 s: 95 more take 1140 s
+        self.assertEqual(p["eta"], 1_000_060 + 1140)
 
     def test_no_pass(self):
         self.core._st["pass"] = None
