@@ -214,7 +214,7 @@ Compose profiles (`COMPOSE_PROFILES` in `.env`):
 |---|---|
 | `clickhouse` | the bundled ClickHouse (leave it out to use your own: `CH_URL`, `CH_USER`, `CH_PASSWORD`) |
 | `caddy` | a server with its own name: HTTPS with Let's Encrypt (`ENGINE_DOMAIN`, `ACME_EMAIL`; ports 80 / 443) |
-| `tailscale`, `cloudflared` | a tunnel in its own container (`TS_AUTHKEY` / `CF_TUNNEL_TOKEN`); simpler: the engine's page, *Access from other devices*, runs them inside the engine |
+| `tailscale`, `cloudflared` | a tunnel in its own container (`TS_AUTHKEY` / `CF_TUNNEL_TOKEN`); simpler: the engine's page, *Access from Other Devices*, runs them inside the engine |
 
 The app in your browser calls the engine directly, at `http://localhost:8090` on the same computer or at the
 address you give it in the app.
@@ -519,8 +519,8 @@ in, never copy the volume elsewhere, and remove the root from your devices when 
 
 ## Access from other devices
 
-Beyond your network (on your local network: the section above). Optional, on the engine's page (*Access from other
-devices*):
+Beyond your network (on your local network: the section above). Optional, on the engine's page (*Access from Other
+Devices*):
 
 - **Tailscale (your devices only)**, recommended: an auth key; the engine is reachable at
   `https://<name>.<tailnet>.ts.net` only from your devices signed in to your tailnet (install Tailscale on the phone

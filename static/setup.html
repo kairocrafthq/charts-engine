@@ -12,7 +12,7 @@
 <header class="top"><div class="wrap top-in"><span class="brand"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17l6-7 4 4 9-11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>User Engine</span></span>
 <nav class="nav"><a class="btn" href="/app" data-testid="setup-open-app">Open the app</a></nav></div></header>
 <main id="main" class="wrap band first">
-<h1>Set up this User Engine</h1>
+<h1>Set Up This User Engine</h1>
 <p class="lead page-lead">The engine serves your market data, screener, backtests and 24/7 alerts from this machine. It needs
 the cloud, a pairing with your account and a licence; ClickHouse holds the market history.</p>
 <section id="update" class="update-note" role="status" hidden data-testid="setup-update"></section>
@@ -33,20 +33,22 @@ the account the engine is paired with.</p>
 </div>
 <div id="signed-in" hidden>
 <p class="small who"><span data-testid="setup-signed-in"></span> <a href="#" id="signout" data-testid="setup-signout">Sign out</a></p>
-<div class="panel"><h3>Data sources</h3>
-<div id="ds" class="ds-root" data-testid="setup-ds"></div></div>
-<div class="panel"><h3>Market data collector</h3>
+<div class="panel"><h3>Market Data Collector</h3>
 <p class="help measure">Fills the engine's ClickHouse with market history (Binance Vision files, then the exchange's
 REST API and streams), into tables of its own.</p>
 <div id="collector"></div></div>
-<div class="panel"><h3>Access from other devices</h3>
+<details class="panel fold" id="ds-panel" data-testid="setup-ds-panel">
+<summary data-testid="setup-ds-toggle"><h3>Internal Data Sources</h3><span class="fold-tag">Optional</span></summary>
+<div id="ds" class="ds-root" data-testid="setup-ds"></div>
+</details>
+<div class="panel"><h3>Access from Other Devices</h3>
 <p class="help measure">Optional: an address your phone or another computer reaches this engine at, for its features
 there (the screener, backtests, its history). The rest of the app works on every device without it.</p>
 <div id="access"></div></div>
 </div>
 </section>
 <section id="pair" class="measure" hidden>
-<h2>Pair with your account</h2>
+<h2>Pair with Your Account</h2>
 <ol class="steps">
 <li>In the app (Premium), open the user menu → <em>User Engine…</em> → <em>Pairing code</em>.</li>
 <li>Enter the code here within 15 minutes.</li>

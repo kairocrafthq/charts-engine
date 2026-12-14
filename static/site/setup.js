@@ -107,7 +107,14 @@ function settings() {
   if (!t) { shown = false; return; }
   const c = claims(t);
   $('[data-testid=setup-signed-in]').textContent = `Signed in as ${c.dn || c.name}, until ${new Date(c.exp * 1000).toLocaleTimeString()}`;
-  if (!shown) { shown = true; datasourceEditor($('#ds'), dsApi); collectorPanel($('#collector'), colApi); accessPanel($('#access'), accApi); }
+  if (!shown) {
+    shown = true;
+    datasourceEditor($('#ds'), dsApi); collectorPanel($('#collector'), colApi); accessPanel($('#access'), accApi);
+    // the data sources are optional: folded unless this browser left them open
+    const fold = $('#ds-panel');
+    fold.open = localStorage.getItem('engine.ds-open') === '1';
+    fold.addEventListener('toggle', () => localStorage.setItem('engine.ds-open', fold.open ? '1' : '0'));
+  }
 }
 $('#signin').addEventListener('click', () => {
   if (!status?.cloud_public_url) { toast('CLOUD_PUBLIC_URL is not set on this engine', 'error'); return; }

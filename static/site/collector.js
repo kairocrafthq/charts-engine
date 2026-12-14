@@ -201,7 +201,7 @@ export function collectorPanel(body, api) {
       // the terms box is kept across the 4 s refresh (its "I accept" box stays ticked)
       st.terms ? el('div', { class: 'help', 'data-testid': 'col-terms-ok' }, `Terms version ${st.terms.version} accepted ${fmtT(st.terms.at)}.`) : (termsBox ||= terms(st)),
       form,
-      el('h4', {}, 'Other sources'),
+      el('h4', {}, 'Other Sources'),
       el('div', { class: 'help' }, 'Exchanges and data vendors beyond Binance, collected while the collector runs (1m bars; 1h / 4h / 1D from them). Each in its own database with its own data source.'),
       plugBox,
       el('h4', {}, 'Backfill (Binance Vision)'),
@@ -214,7 +214,7 @@ export function collectorPanel(body, api) {
       el('h4', {}, 'Live'),
       el('div', { class: 'col-stats', 'data-testid': 'col-live-stats' },
         `${L.connections} connection(s), ${L.streams} streams · ${L.messages.toLocaleString()} messages · last ${L.last_message ? ago(Math.round(Date.now() / 1000) - L.last_message) + ' ago' : '–'} · ${L.bars} bars, ${L.liqs} liquidations, ${(L.trades || 0).toLocaleString()} trades · ${L.reconnects} reconnects`),
-      el('h4', {}, 'API budget'),
+      el('h4', {}, 'API Budget'),
       el('div', { class: 'col-stats', 'data-testid': 'col-budget' },
         `IP weight ${b.used} / ${b.limit} (the collector waits above ${Math.round(b.ceiling * 100)} %) · ${st.rest.calls} REST calls, ${st.rest.refused} waits`,
         b.backoff_until * 1000 > Date.now() ? ` · backing off until ${new Date(b.backoff_until * 1000).toLocaleTimeString()}` : ''),
