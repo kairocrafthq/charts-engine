@@ -107,7 +107,17 @@ class Source:
         c["has_password"] = bool(self.cfg.get("password"))
         c["flow"] = self.flow
         c["timeframes"] = list(self.plan.keys())
+        c["collector"] = is_collector(self.cfg)
         return c
+
+
+COLLECTOR_SUFFIX = " (collector)"   # the name the collector registers its sources by (engine/collector/core.py MARKETS)
+
+
+def is_collector(cfg: dict) -> bool:
+    """A source the collector registered and keeps (it finds it by this name): shown with the collector on the engine's
+    page, not under the user's own ClickHouse servers."""
+    return str(cfg.get("name") or "").endswith(COLLECTOR_SUFFIX)
 
 
 # --------------------------------------------------------------------------- persistence + cache

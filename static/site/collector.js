@@ -194,10 +194,15 @@ export function collectorPanel(body, api) {
     body.replaceChildren(
       el('div', { class: 'col-head' },
         el('span', { class: `col-state col-${st.state.replace(/\s/g, '-')}`, 'data-testid': 'col-state' }, st.state),
-        el('span', { class: 'help', 'data-testid': 'col-error' }, st.error || (st.source ? `Data source: ${st.source}` : '')),
+        el('span', { class: 'help', 'data-testid': 'col-error' }, st.error || (st.source && /not registered/.test(st.source) ? `Data source: ${st.source}` : '')),
         el('span', { style: { flex: 1 } }),
         running ? el('button', { class: 'btn', 'data-testid': 'col-pause', onclick: async () => { await api.pause(); render(); } }, 'Pause')
           : el('button', { class: 'btn primary', 'data-testid': 'col-start', disabled: !st.terms, onclick: async () => { try { await api.start(); render(); } catch (e) { toast(e.message, 'error'); } } }, 'Start')),
+      // where its data is: the sources it registered (the app reads them as PREFIX:SYMBOL), kept by the collector
+      (st.sources || []).length ? el('div', { class: 'col-sources', 'data-testid': 'col-sources' },
+        ...st.sources.map((x) => el('div', { class: 'col-source', 'data-testid': `col-source-${x.prefix}` },
+          el('span', { class: 'ds-pfx' }, x.prefix),
+          el('span', { class: 'help' }, `${x.bundled ? "the engine's bundled ClickHouse" : 'ClickHouse'} (${x.url.replace(/^https?:\/\//, '')}, db ${x.database}) · ${x.tables} tables${x.live ? ` · live: ${x.live}` : ''}${x.enabled ? '' : ' · disabled'}`)))) : '',
       // the terms box is kept across the 4 s refresh (its "I accept" box stays ticked)
       st.terms ? el('div', { class: 'help', 'data-testid': 'col-terms-ok' }, `Terms version ${st.terms.version} accepted ${fmtT(st.terms.at)}.`) : (termsBox ||= terms(st)),
       form,

@@ -1044,7 +1044,13 @@ def status() -> dict:
     u = live.usage().get(PROVIDER) or {}
     from .plugins import runner
     from . import repair
-    return {**st, "settings": _masked(s), "plugins": runner.status(), "repair": repair.status(), "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
+    from .. import datasources
+    # the collector's own data sources (where its data is read: the engine's page shows them with the collector)
+    own = [{"prefix": x.prefix, "name": x.cfg.get("name"), "url": x.cfg.get("url"), "database": x.cfg.get("database"),
+            "tables": len(x.cfg.get("tables") or {}), "live": x.cfg.get("live") or "", "enabled": bool(x.cfg.get("enabled")),
+            "bundled": x.cfg.get("url", "").rstrip("/") == "http://clickhouse:8123"}
+           for x in datasources.sources(enabled_only=False) if datasources.is_collector(x.cfg)]
+    return {**st, "sources": own, "settings": _masked(s), "plugins": runner.status(), "repair": repair.status(), "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
             "errors": list(_errors)[:20], "overview": overview() if st["state"] not in ("off",) else [],
             "budget": {"used": u.get("used", 0) if time.time() - u.get("at", 0) < 60 else 0,
                        "limit": live.PROVIDERS[PROVIDER]["weight_limit"], "ceiling": _ceiling(),

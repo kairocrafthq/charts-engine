@@ -276,3 +276,16 @@ class Universe(unittest.TestCase):
     def test_top_ranks_tradfi_by_volume(self):
         s = {**self.core.DEFAULTS, "universe": "top", "top_n": 2}
         self.assertEqual(self.core._um_universe(s), ["BTCUSDT", "XAUUSDT"])
+
+
+class CollectorSources(unittest.TestCase):
+    """The collector's sources are known by the name it registers them with (shown with the collector, not as the
+    user's own ClickHouse)."""
+
+    def test_by_name(self):
+        from engine import datasources
+        from engine.collector import core
+        for m in core.MARKETS.values():
+            self.assertTrue(datasources.is_collector({"name": m["name"]}), m["name"])
+        self.assertFalse(datasources.is_collector({"name": "Binance (ClickHouse)"}))
+        self.assertFalse(datasources.is_collector({}))

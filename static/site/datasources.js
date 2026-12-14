@@ -42,9 +42,11 @@ export function datasourceEditor(body, api) {
     body.innerHTML = '';
     let data;
     try { data = await api.list(); } catch (e) { body.append(el('div', { class: 'err-box' }, e.message)); return; }
-    body.append(el('div', { class: 'help' }, 'Chart history is read from these ClickHouse sources. Symbols appear as PREFIX:SYMBOL (e.g. BINANCE:BTCUSDT). With a live provider, the latest bars and realtime updates come from the exchange.'));
+    // the collector's own sources are shown with the collector (it registers and keeps them): here the user's own
+    const mine = data.datasources.filter((d) => !d.collector);
+    body.append(el('div', { class: 'help' }, 'Market data you already keep in ClickHouse servers of your own, next to the collector\'s. Symbols appear as PREFIX:SYMBOL (e.g. MYDATA:BTCUSDT). With a live provider, the latest bars and realtime updates come from the exchange.'));
     const list = el('div', { class: 'ds-list' });
-    for (const d of data.datasources) {
+    for (const d of mine) {
       list.append(el('div', { class: 'ds-item' },
         el('span', { class: 'ds-pfx' }, d.prefix),
         el('div', { style: { flex: 1, minWidth: 0 } }, el('div', {}, d.name, d.enabled ? '' : el('span', { class: 'muted' }, ' (disabled)')),
@@ -55,7 +57,7 @@ export function datasourceEditor(body, api) {
           await api.remove(d.id); renderList();
         } }, 'Delete')));
     }
-    if (!data.datasources.length) list.append(el('div', { class: 'wl-empty' }, 'No sources yet.'));
+    if (!mine.length) list.append(el('div', { class: 'wl-empty', 'data-testid': 'ds-none' }, 'None. The collector\'s data is shown under Market Data Collector.'));
     body.append(list, el('button', { class: 'btn primary', 'data-testid': 'ds-new', onclick: () => renderForm(null, data.timeframes) }, '+ New source'));
   };
 
