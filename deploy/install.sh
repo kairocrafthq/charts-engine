@@ -13,7 +13,9 @@
 #
 # Settings (environment): ENGINE_DIR (default ~/kairocraft-engine), ENGINE_DOMAIN + ACME_EMAIL (a server with its own
 # name: HTTPS by Let's Encrypt), ENGINE_BIND (127.0.0.1; 0.0.0.0 for the local network), ENGINE_PORT (8090),
-# CH_URL / CH_USER / CH_PASSWORD (your own ClickHouse instead of the bundled one).
+# CH_URL / CH_USER / CH_PASSWORD (your own ClickHouse instead of the bundled one), ENGINE_LAN_IP (+ ENGINE_LAN_PORT,
+# 8443): HTTPS on your local network for the app on your other devices (profile lan-https; asked when a terminal is
+# there, off by default). ENGINE_ASK=0: never ask.
 #
 # Everything runs inside main(), called on the last line: a download cut short runs nothing.
 set -eu
@@ -32,6 +34,31 @@ sha256() {
 }
 
 rand() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c "${1:-32}"; }
+
+# KEY VALUE: the line of .env replaced, or appended
+set_env() {
+  if grep -q "^$1=" .env; then sed "s|^$1=.*|$1=$2|" .env > .env.new && cat .env.new > .env && rm -f .env.new
+  else echo "$1=$2" >> .env; fi
+}
+
+# this computer's address on the local network (the route to the internet), empty if not found
+lan_ip() {
+  ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1
+  if command -v ipconfig >/dev/null 2>&1; then ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true; fi
+}
+
+ipv4() {
+  case "$1" in ""|*[!0-9.]*) return 1 ;; esac
+  printf '%s\n' "$1" | awk -F. 'NF == 4 && $1 <= 255 && $2 <= 255 && $3 <= 255 && $4 <= 255 && $1 != "" && $4 != "" { ok = 1 } END { exit !ok }'
+}
+
+# a question on the terminal (also under curl | sh, whose stdin is this script); no terminal: the default
+ask() {
+  ( : </dev/tty ) 2>/dev/null || { printf '%s' "$2"; return; }
+  printf '%s' "$1" >/dev/tty
+  read -r a </dev/tty || a=""
+  printf '%s' "${a:-$2}"
+}
 
 main() {
   command -v curl >/dev/null 2>&1 || die "curl is missing"
@@ -92,10 +119,24 @@ main() {
   fi
   mkdir -p "$DIR"
   tar -xzf "$tmp/$BUNDLE" -C "$tmp"
-  for f in docker-compose.yml Caddyfile tailscale-serve.json .env.example LICENSE THIRD-PARTY-NOTICES.md; do
+  for f in docker-compose.yml Caddyfile Caddyfile.lan tailscale-serve.json .env.example LICENSE THIRD-PARTY-NOTICES.md; do
     cp "$tmp/kairocraft-engine/$f" "$DIR/$f"
   done
   cd "$DIR"
+
+  # ---- HTTPS on the local network (optional): ENGINE_LAN_IP, or the answer to a question (default no)
+  lan="${ENGINE_LAN_IP:-}"
+  had=$( [ -f .env ] && sed -n 's/^ENGINE_LAN_IP=//p' .env | head -n 1 || true)
+  if [ -z "$lan" ] && [ -z "$had" ] && [ -z "${ENGINE_DOMAIN:-}" ] && [ "${ENGINE_ASK:-1}" != "0" ]; then
+    case $(ask "Will you open the app on another device of your network (not this computer)? [y/N] " n) in
+      y|Y|yes|YES|Yes)
+        found=$(lan_ip | head -n 1)
+        lan=$(ask "This computer's address on your network [${found:-none found}]: " "$found")
+        [ -n "$lan" ] || die "no address: run again with ENGINE_LAN_IP=<this computer's address>"
+        ;;
+    esac
+  fi
+  [ -z "$lan" ] || ipv4 "$lan" || die "ENGINE_LAN_IP: $lan is not an IPv4 address (e.g. 192.168.1.50)"
 
   # ---- .env: made once, kept on updates
   if [ ! -f .env ]; then
@@ -135,6 +176,14 @@ main() {
     fi
     say "Kept $DIR/.env"
   fi
+  if [ -n "$lan" ]; then   # on: the profile, the address, the client's address from Caddy's X-Forwarded-For
+    set_env ENGINE_LAN_IP "$lan"
+    [ -n "${ENGINE_LAN_PORT:-}" ] && set_env ENGINE_LAN_PORT "$ENGINE_LAN_PORT"
+    set_env TRUST_PROXY 1
+    cur=$(sed -n 's/^COMPOSE_PROFILES=//p' .env)
+    case ",$cur," in *,lan-https,*) ;; *) set_env COMPOSE_PROFILES "${cur:+$cur,}lan-https" ;; esac
+    say "HTTPS on your network: on, at $lan"
+  fi
 
   # ---- start
   say "Starting the User Engine $RELEASE…"
@@ -152,9 +201,28 @@ main() {
 
   domain=$(sed -n 's/^ENGINE_DOMAIN=//p' .env)
   token=$(sed -n 's/^SETUP_TOKEN=//p' .env)
+  lan=""
+  case ",$(sed -n 's/^COMPOSE_PROFILES=//p' .env)," in *,lan-https,*) lan=$(sed -n 's/^ENGINE_LAN_IP=//p' .env) ;; esac
+  lport=$(sed -n 's/^ENGINE_LAN_PORT=//p' .env); lport=${lport:-8443}
+  if [ -n "$lan" ]; then   # the root certificate of its authority, for the other devices
+    i=0
+    until docker compose cp caddy-lan:/data/caddy/pki/authorities/local/root.crt ./kairocraft-engine-root.crt >/dev/null 2>&1; do
+      i=$((i + 1)); [ $i -gt 30 ] && die "HTTPS on your network did not start; see: cd $DIR && docker compose logs caddy-lan"
+      sleep 2
+    done
+    chmod 644 kairocraft-engine-root.crt
+    curl -fsS --cacert kairocraft-engine-root.crt "https://$lan:$lport/api/version" >/dev/null 2>&1 \
+      || say "Note: https://$lan:$lport does not answer from this computer yet; see: docker compose logs caddy-lan"
+  fi
   say ""
   say "The User Engine $RELEASE is running."
-  if [ -n "$domain" ]; then
+  if [ -n "$lan" ]; then
+    say "  Setup:    https://$lan:$lport/setup?token=$token  (pair it with a code from the app: user menu → User Engine… → Pairing code)"
+    say "  Address:  https://$lan:$lport  (enter it in the app's User Engine… dialog, on any device of your network)"
+    say "  Root certificate: $DIR/kairocraft-engine-root.crt  install it on every device that opens the app"
+    say "            (README.md \"An engine on another computer of your network\"); without it the app cannot reach the engine"
+    say "  On this computer also: http://localhost:$port"
+  elif [ -n "$domain" ]; then
     say "  Setup:    https://$domain/setup?token=$token  (pair it with a code from the app: user menu → User Engine… → Pairing code)"
     say "  Address:  https://$domain  (enter it in the app's User Engine… dialog)"
   else

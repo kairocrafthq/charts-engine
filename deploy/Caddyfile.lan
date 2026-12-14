@@ -1,0 +1,23 @@
+# HTTPS on your local network (profile lan-https; README.md "An engine on another computer of your network"): the
+# app at https://charts.kairocraft.io reaches the engine at https://<ENGINE_LAN_IP>:8443 from your other devices. The
+# certificate comes from this Caddy's own certificate authority (tls internal); install its root certificate on each
+# device that opens the app (the installer copies it to kairocraft-engine-root.crt).
+{
+	local_certs
+	skip_install_trust
+	# browsers and curl send no server name (SNI) to an IP address, and Caddy inside the container sees its own
+	# address (172.x): without a default the handshake fails ("tlsv1 alert internal error")
+	default_sni {$ENGINE_LAN_IP}
+}
+
+https://{$ENGINE_LAN_IP}:8443 {
+	tls internal {
+		protocols tls1.2 tls1.3
+	}
+	header {
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	encode zstd gzip
+	reverse_proxy engine:8080
+}

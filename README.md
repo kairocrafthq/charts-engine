@@ -241,9 +241,10 @@ address you give it in the app.
 | `SETUP_TOKEN` | – | the setup page pairs only with it (the installer makes one; without it the engine makes one at its first start, keeps it in `ENGINE_DATA_DIR/setup-token` and prints the setup link) |
 | `ENGINE_KEY` | – | an engine key made in the app, instead of pairing on the setup page |
 | `CH_URL`, `CH_USER`, `CH_PASSWORD`, `CH_MARKET_DB` | bundled ClickHouse, `default` | the market data |
-| `TRUST_PROXY` | – | `1` behind a reverse proxy (the installer sets it with `ENGINE_DOMAIN`): client addresses for the rate limits come from `X-Forwarded-For` |
+| `TRUST_PROXY` | – | `1` behind a reverse proxy (the installer sets it with `ENGINE_DOMAIN` or `ENGINE_LAN_IP`): client addresses for the rate limits come from `X-Forwarded-For` |
 | `AUTH_RATE_LIMIT` | `20` | pairing tries on the setup page per address in 5 minutes |
 | `ENGINE_BIND`, `ENGINE_PORT` | `127.0.0.1`, `8090` | where it listens (Compose) |
+| `ENGINE_LAN_IP`, `ENGINE_LAN_PORT` | –, `8443` | HTTPS on your local network (profile `lan-https`): the engine at `https://<ENGINE_LAN_IP>:<ENGINE_LAN_PORT>` ("An engine on another computer of your network") |
 | `ENGINE_DATA_DIR` | `/data` | its own state: the key, the licence, data sources, collector and access settings |
 | `SECRET_KEY` / `SECRET_KEY_FILE` | – (the installer makes one in `.env`) | encrypts the data sources' passwords and the API keys / tunnel tokens you enter (Fernet); not in the data volume. `SECRET_KEY_FILE`: a file with it, e.g. a Docker secret |
 
@@ -462,9 +463,64 @@ mkdir fs && docker export "$(docker create ghcr.io/kairocrafthq/charts-engine:la
 **Reporting a vulnerability**: privately, through the repository's *Security → Report a vulnerability* (GitHub's
 private reporting). Please do not open a public issue for it.
 
+## An engine on another computer of your network (HTTPS on the LAN)
+
+When the engine runs on the computer whose browser opens the app, nothing is needed: the app reaches
+`http://localhost:8090`. When it runs on another computer of your home or office network (a home server, a NAS) and
+you open the app on your laptop or phone, the browser refuses a plain `http://192.168.…` address from the app's https
+page (mixed content). The optional `lan-https` profile offers the engine at `https://<its address>:8443` with a
+certificate of its own certificate authority (a Caddy beside the engine); no Tailscale, no tunnel, nothing leaves your
+network. The engine itself stays on `127.0.0.1`.
+
+**On.** The installer asks *Will you open the app on another device of your network?* (answer `y`, then confirm the
+address it found), or give the address: `ENGINE_LAN_IP=192.168.1.50 sh install.sh` (also on an installed engine: it
+keeps its `.env`). By hand, in `.env`:
+
+```sh
+COMPOSE_PROFILES=clickhouse,lan-https
+ENGINE_LAN_IP=192.168.1.50     # this computer's address on your network
+ENGINE_LAN_PORT=8443           # another one if 8443 is taken
+TRUST_PROXY=1
+```
+
+then `docker compose up -d`. Reserve that address for this computer in your router (DHCP reservation): the
+certificate names it, and a new address needs `ENGINE_LAN_IP` changed. **Off:** take `lan-https` out of
+`COMPOSE_PROFILES`, then `docker compose up -d --remove-orphans`.
+
+**The root certificate.** The installer copies it to `kairocraft-engine-root.crt` in the engine's folder; by hand:
+
+```sh
+docker compose cp caddy-lan:/data/caddy/pki/authorities/local/root.crt ./kairocraft-engine-root.crt
+```
+
+Install it on **every device that opens the app** (not needed on the engine's own computer, which uses localhost):
+
+| Device | How |
+|---|---|
+| Windows | as administrator: `certutil -addstore -f Root kairocraft-engine-root.crt` |
+| macOS | `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain kairocraft-engine-root.crt` |
+| Linux | `sudo cp kairocraft-engine-root.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates` (Chrome on Linux: also *Settings → Privacy and security → Security → Manage certificates → Authorities → Import*) |
+| Firefox (any system) | its own store: *Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import*, tick *Trust this CA to identify websites* |
+| iPhone, iPad | open the file (AirDrop, mail), *Settings → General → VPN & Device Management* → install the profile, then *Settings → General → About → Certificate Trust Settings* → turn it on |
+| Android | *Settings → Security → More security settings → Encryption & credentials → Install a certificate → CA certificate* |
+
+Then enter `https://<address>:8443` in the app's *User Engine…* dialog (pair it from the setup link the installer
+prints). Chrome and Edge may ask once whether the app may *access devices on your local network*: allow it.
+
+**Without the root certificate the app cannot reach the engine**: the browser drops the connection before the app
+sees why, and the app reports that the engine is not reachable (with a hint to this section). Opening
+`https://<address>:8443` once and accepting the warning is not enough for long: Caddy renews the certificate about
+every 12 hours.
+
+**Security.** A device that trusts this root trusts every certificate this Caddy signs, for any name. Its private key
+stays in the `caddylandata` volume on the engine's computer: use this only on a computer where nobody else can sign
+in, never copy the volume elsewhere, and remove the root from your devices when you stop using the engine (Windows
+`certutil -delstore Root "Caddy Local Authority"`, macOS Keychain Access, the same menus elsewhere).
+
 ## Access from other devices
 
-Optional, on the engine's page (*Access from other devices*):
+Beyond your network (on your local network: the section above). Optional, on the engine's page (*Access from other
+devices*):
 
 - **Tailscale (your devices only)**, recommended: an auth key; the engine is reachable at
   `https://<name>.<tailnet>.ts.net` only from your devices signed in to your tailnet (install Tailscale on the phone

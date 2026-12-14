@@ -21,7 +21,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ("docker-compose.yml", "Caddyfile", "tailscale-serve.json", ".env.example")
+FILES = ("docker-compose.yml", "Caddyfile", "Caddyfile.lan", "tailscale-serve.json", ".env.example")
 NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md")   # from the repository's root: the terms go with every copy
 IMAGE_LINE = re.compile(r"^(\s*image:\s*)\$\{IMAGE_PREFIX:-[^}]+\}-(engine|jsworker|backtester):\$\{VERSION:-latest\}\s*$", re.M)
 
