@@ -462,6 +462,8 @@ def _backfill(s: dict, syms: list[str]) -> None:
     recent = (now - timedelta(days=4)).strftime("%Y-%m-%d")
     done = _loaded()
     plan = []
+    if _st["state"] == "starting":
+        _st["state"] = "planning"   # listing Vision's files of every symbol and dataset (a few minutes the first time)
     for sym, ds in _pairs(s, syms):
         full = _planned.get((sym, ds)) != _mark(s, ds)
         start = s["start"] if full else max(s["start"], recent)
@@ -806,6 +808,8 @@ def _run(me: int = 0) -> None:
                           f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(lc['offline_until']))} UTC (the engine serves "
                           "nothing until its licence renews)", file=sys.stderr)
                 _st.update(error="", started_at=_st["started_at"] or int(time.time()), offline_until=lc["offline_until"])
+                if _st["state"] in ("off", "waiting", "error"):
+                    _st["state"] = "starting"   # the first pass: tables, symbols, streams, then the Vision plan (minutes)
                 _st["foreign"] = {t: why for t, why in schema.ensure(_client(), s["database"]).items() if why}
                 for m in _markets(s):   # the other markets' databases
                     if m != "um":
