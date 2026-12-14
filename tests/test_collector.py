@@ -289,3 +289,49 @@ class CollectorSources(unittest.TestCase):
             self.assertTrue(datasources.is_collector({"name": m["name"]}), m["name"])
         self.assertFalse(datasources.is_collector({"name": "Binance (ClickHouse)"}))
         self.assertFalse(datasources.is_collector({}))
+
+
+class BackfillPass(unittest.TestCase):
+    """The running pass's progress (the page's bar): files and symbols left, the end estimated from the pace."""
+
+    def setUp(self):
+        from engine.collector import core
+        self.core = core
+        core._st["pass"] = {"files": 100, "files_left": 100, "symbols": 4, "symbols_left": 4,
+                            "started": int(__import__("time").time()) - 60, "eta": None}
+
+    def tearDown(self):
+        self.core._st["pass"] = None
+
+    def test_progress_and_eta(self):
+        import time
+        for _ in range(4):
+            self.core._pass_progress(4)
+        self.assertIsNone(self.core._st["pass"]["eta"])          # too few files for an estimate
+        self.core._pass_progress(3)
+        p = self.core._st["pass"]
+        self.assertEqual((p["files_left"], p["symbols_left"]), (95, 3))
+        # 5 files in 60 s: 95 more take about 1140 s
+        self.assertAlmostEqual(p["eta"] - time.time(), 1140, delta=5)
+
+    def test_no_pass(self):
+        self.core._st["pass"] = None
+        self.core._pass_progress(1)   # nothing running: no error
+        self.assertIsNone(self.core._st["pass"])
+
+    def test_failed_file_is_listed_again(self):
+        from unittest import mock
+        core = self.core
+        core._planned[("BTCUSDT", "klines")] = "x"
+        f = {"key": "data/futures/um/monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2026-01.zip", "etag": "e"}
+        with mock.patch.object(core, "_loaded", return_value={}), \
+                mock.patch.object(core, "_pairs", return_value=[("BTCUSDT", "klines")]), \
+                mock.patch.object(core.vision, "files", return_value=[f]), \
+                mock.patch.object(core, "_foreign", return_value=None), \
+                mock.patch.object(core, "_mark", return_value="x"), \
+                mock.patch.object(core, "_load_file", side_effect=OSError("network is unreachable")), \
+                mock.patch.object(core, "_err"):
+            core._stop.clear()
+            core._backfill({"start": "2026-01-01", "trades_days": 2, "parallel": 1}, ["BTCUSDT"])
+        self.assertNotIn(("BTCUSDT", "klines"), core._planned)
+        self.assertIsNone(core._st["pass"])

@@ -7,6 +7,22 @@ export function collectorPanel(body, api) {
   body.dataset.testid = 'collector';
   const DS = [['klines', '1m klines with taker volume (+ 1h, 4h, 1D)'], ['funding', 'Funding rates'], ['metrics', 'Open interest and long / short ratios (5m)'], ['liquidations', 'Liquidations (live only)'], ['trades', 'Trades: footprint on history and 1-second bars (aggTrades of the symbols below)'], ['book', 'Order book depth within ±5 % (Vision, a day behind; the symbols below)']];
   const fmtT = (s) => s ? new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ') : '–';
+  // a duration in words: "about 1 h 20 min", "about 4 min", "under a minute"
+  const dur = (s) => s < 60 ? 'under a minute' : s < 3600 ? `about ${Math.round(s / 60)} min`
+    : s < 86400 ? `about ${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : `about ${Math.floor(s / 86400)} d ${Math.round((s % 86400) / 3600)} h`;
+  // the running backfill pass: a bar of its files, the symbols still loading and about when it ends
+  const passBar = (p) => {
+    if (!p) return '';
+    const pct = p.files ? (p.files - p.files_left) / p.files * 100 : 0;
+    const now = Date.now() / 1000;
+    const end = p.eta ? `${dur(Math.max(0, p.eta - now))} left (ends around ${new Date(p.eta * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(p.eta - now > 86400 ? { weekday: 'short' } : {}) })})`
+      : 'estimating the time left…';
+    return el('div', { class: 'col-pass', 'data-testid': 'col-pass' },
+      el('div', { class: 'col-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(pct)),
+        'aria-label': 'Backfill progress' }, el('span', { style: { width: `${pct.toFixed(1)}%` } })),
+      el('div', { class: 'col-stats', 'data-testid': 'col-pass-text' },
+        `${Math.floor(pct)} % · ${p.symbols_left} of ${p.symbols} symbols still loading · ${p.files_left.toLocaleString()} files left · ${end}`));
+  };
   const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`;
   const ago = (s) => s == null ? '–' : s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
   let timer, form = null, cov = null, plugBox = null, info = {};
@@ -210,6 +226,7 @@ export function collectorPanel(body, api) {
       el('div', { class: 'help' }, 'Exchanges and data vendors beyond Binance, collected while the collector runs (1m bars; 1h / 4h / 1D from them). Each in its own database with its own data source.'),
       plugBox,
       el('h4', {}, 'Backfill (Binance Vision)'),
+      passBar(st.pass),
       el('div', { class: 'col-stats', 'data-testid': 'col-jobs' },
         `Files ${st.files_done} / ${st.files_total}`, st.files_failed ? ` · ${st.files_failed} failed` : '', ` · ${mb(st.bytes)} downloaded · ${st.rows.toLocaleString()} rows`,
         st.current.length ? ` · now: ${st.current.join(', ')}` : '', st.catchup ? ` · REST catch-up ${st.catchup}` : '',

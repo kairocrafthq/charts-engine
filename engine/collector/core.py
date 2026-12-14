@@ -68,6 +68,8 @@ _lock = threading.RLock()
 _st = {
     "state": "off", "error": "", "started_at": 0, "files_done": 0, "files_total": 0, "files_failed": 0,
     "bytes": 0, "rows": 0, "current": [], "queue": 0, "symbols": [], "catchup": "", "foreign": {},
+    # the running backfill pass: its files and symbols, how many are left, its pace (the page's progress bar and ETA)
+    "pass": None,
     "live": {"connections": 0, "streams": 0, "messages": 0, "last_message": 0, "reconnects": 0, "bars": 0, "liqs": 0, "trades": 0},
     "rest": {"calls": 0, "refused": 0, "events": []}, "source": "", "reconciled_at": 0,
     "offline_until": 0,
@@ -454,6 +456,18 @@ def _pairs(s: dict, syms: list[str]) -> list[tuple]:
     return out
 
 
+def _pass_progress(symbols_left: int) -> None:
+    """The pass after one more file (under _lock): what is left and, from the pace so far, about when it ends. Files
+    differ in size (a month of 1m bars vs a day of metrics), so the estimate firms up as the pass goes."""
+    p = _st["pass"]
+    if not p:
+        return
+    p["files_left"] = max(0, p["files_left"] - 1)
+    p["symbols_left"] = symbols_left
+    done, spent = p["files"] - p["files_left"], time.time() - p["started"]
+    p["eta"] = int(time.time() + spent / done * p["files_left"]) if done >= 5 and spent >= 10 and p["files_left"] else None
+
+
 def _backfill(s: dict, syms: list[str]) -> None:
     """Loads the Vision files not loaded yet: a symbol's whole history once (from the start setting), afterwards only
     the last days (the daily files that appear a day later, re-published files: the reconcile)."""
@@ -480,8 +494,11 @@ def _backfill(s: dict, syms: list[str]) -> None:
             _err(f"listing {ds} {sym}: {e}")
         if _stop.is_set():
             return
+    left = collections.Counter(sym for _, sym, _ in plan)   # symbol -> its files still to load
     with _lock:
-        _st.update(files_total=_st["files_done"] + len(plan), queue=len(plan), state="backfilling" if plan else _st["state"])
+        _st.update(files_total=_st["files_done"] + len(plan), queue=len(plan), state="backfilling" if plan else _st["state"],
+                   **{"pass": {"files": len(plan), "files_left": len(plan), "symbols": len(left), "symbols_left": len(left),
+                               "started": int(time.time()), "eta": None} if plan else None})
     q = collections.deque(plan)
     qlock = threading.Lock()
 
@@ -501,17 +518,26 @@ def _backfill(s: dict, syms: list[str]) -> None:
             except Exception as e:   # noqa: BLE001
                 with _lock:
                     _st["files_failed"] += 1
+                # listed in full again on the next pass (a few minutes later): a file that failed (the connection
+                # dropped) is loaded then, even one older than the recent days an ordinary pass looks at
+                _planned.pop((sym, ds), None)
                 _err(f"{name}: {e}")
             finally:
                 with _lock:
                     _st["current"].remove(name)
                     _st["queue"] = len(q)
+                    left[sym] -= 1
+                    if left[sym] <= 0:
+                        del left[sym]
+                    _pass_progress(len(left))
 
     ts = [threading.Thread(target=worker, daemon=True) for _ in range(s["parallel"])]
     for t in ts:
         t.start()
     for t in ts:
         t.join()
+    with _lock:
+        _st["pass"] = None
     if plan:   # new symbols or days: the app's symbol list (first / last bar) again
         from .. import market
         market.invalidate_symbols()

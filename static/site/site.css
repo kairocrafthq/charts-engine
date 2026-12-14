@@ -148,6 +148,10 @@ input[type=checkbox], input[type=radio] { width: auto; padding: 0; accent-color:
 
 /* the collector (site/collector.js) */
 .col-head { display: flex; gap: 10px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.col-pass { margin: 0 0 8px; }
+.col-bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-bottom: 6px; }
+.col-bar > span { display: block; height: 100%; background: var(--accent); transition: width .6s ease; }
+@media (prefers-reduced-motion: reduce) { .col-bar > span { transition: none; } }
 .col-sources { display: grid; gap: 6px; margin: 0 0 14px; }
 .col-source { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .col-source .help { margin: 0; overflow-wrap: anywhere; }
