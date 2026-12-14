@@ -14,6 +14,16 @@ _lock = threading.Lock()
 _jwks = {"keys": {}, "at": 0.0, "tried": 0.0}
 _fetched = threading.Event()   # set after each fetch: requests without keys wait for the one fetching them
 _verified: dict[str, tuple[float, User]] = {}
+# why the last token of this thread was refused (the 401's message) and whether it counts towards the lock-out
+_why = threading.local()
+# a real token, only too old or too new (the sign-in lasted its time, a clock off): no one guessing tokens makes one
+HONEST = ("Token expired", "Token not valid yet")
+
+
+def refusal() -> tuple[str, bool]:
+    """Why this thread's last token was refused, and whether it counts as a guess (a forged or malformed token)."""
+    why = getattr(_why, "v", "") or "Login required"
+    return why, why not in HONEST
 
 
 class KeysUnavailable(Exception):
@@ -60,18 +70,22 @@ def user_from_bearer(headers) -> User | None:
     if not h.lower().startswith("bearer "):
         return None
     token = h[7:].strip()
+    _why.v = ""
     hit = _verified.get(token)
     if hit and hit[0] > time.time():
         return hit[1]
     try:
         claims = jwt.decode(token, _keys(), audience=config.ENGINE_AUDIENCE, issuer=config.JWT_ISSUER)
     except jwt.JWTError as e:
+        _why.v = str(e)
         if str(e) != "Unknown key":
             return None
         try:
             claims = jwt.decode(token, _keys(refresh=True), audience=config.ENGINE_AUDIENCE, issuer=config.JWT_ISSUER)
-        except jwt.JWTError:
+        except jwt.JWTError as e2:
+            _why.v = str(e2)
             return None
+    _why.v = ""
     u = User(id=str(claims["sub"]), username=str(claims.get("name") or ""), display_name=str(claims.get("dn") or ""),
                   email="", is_admin=bool(claims.get("adm")), auth_provider="cloud", plan=str(claims.get("plan") or ""),
                   plan_name=str(claims.get("plan_name") or ""),

@@ -135,8 +135,11 @@ class Handler(BaseHTTPRequestHandler):
         except tokens.KeysUnavailable as e:
             raise HttpError(503, str(e)) from None
         if not user:
-            _bad_token(ip, bool(self.headers.get("Authorization")))
-            raise HttpError(401, "Login required")
+            sent = bool(self.headers.get("Authorization"))
+            why, guess = tokens.refusal() if sent else ("Login required", False)
+            # an expired sign-in (a tab left open) is not a guess: it never locks the address out
+            _bad_token(ip, sent and guess)
+            raise HttpError(401, why if why == "Login required" else f"Sign-in refused: {why.lower()}")
         return user
 
     def _ip(self) -> str:

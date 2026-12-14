@@ -253,6 +253,9 @@ export function collectorPanel(body, api) {
   render();
   // no refresh while something is typed or chosen in this panel (it would take the focus away)
   const busy = () => { const a = document.activeElement; return body.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName); };
-  timer = setInterval(() => { if (!document.body.contains(body)) { clearInterval(timer); return; } if (!busy()) render(); }, 4000);
+  // one refresh loop per panel: it ends when the panel is closed (signed out: setup.js) or made again (signed in again)
+  const me = {};
+  body._panel = me;
+  timer = setInterval(() => { if (body._panel !== me || !document.body.contains(body)) { clearInterval(timer); return; } if (!busy()) render(); }, 4000);
 }
 

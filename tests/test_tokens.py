@@ -61,3 +61,34 @@ class BadTokens(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Refusal(unittest.TestCase):
+    """Why a token was refused (the 401's message) and whether it counts towards the lock-out: an expired sign-in (an
+    engine page left open) never does, a forged or malformed token does."""
+
+    def setUp(self):
+        tokens._verified.clear()
+        self.sk = jwt.random_secret()
+        tokens._jwks.update(keys={jwt.kid_of(jwt.public_key(self.sk)): jwt.public_key(self.sk)}, at=time.time(), tried=time.time())
+
+    def tearDown(self):
+        tokens._jwks.update(keys={}, at=0.0, tried=0.0)
+
+    def claims(self, **kw):
+        return {"iss": config.JWT_ISSUER, "aud": config.ENGINE_AUDIENCE, "sub": "u", "exp": int(time.time()) + 600, **kw}
+
+    def check(self, token):
+        self.assertIsNone(tokens.user_from_bearer({"Authorization": "Bearer " + token}))
+        return tokens.refusal()
+
+    def test_expired_is_not_a_guess(self):
+        self.assertEqual(self.check(jwt.encode(self.claims(exp=int(time.time()) - 120), self.sk)), ("Token expired", False))
+
+    def test_forged_and_malformed_are(self):
+        self.assertEqual(self.check(jwt.encode(self.claims(), jwt.random_secret())), ("Unknown key", True))
+        self.assertEqual(self.check("null"), ("Malformed token", True))
+
+    def test_valid_clears_it(self):
+        self.check("null")
+        self.assertIsNotNone(tokens.user_from_bearer({"Authorization": "Bearer " + jwt.encode(self.claims(), self.sk)}))

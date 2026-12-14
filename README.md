@@ -132,7 +132,7 @@ passwords and API keys you enter later), starts the engine with its own ClickHou
 
 | | Command (in the terminal, in `~/kairocraft-engine`; on Windows in Ubuntu) |
 |---|---|
-| Update | download the newer release's `install.sh` and run it (it keeps `.env`, the pairing and the data); the images are pinned by digest, so `docker compose pull` alone does not change them. When there is one, the engine's setup page and the app (user menu → *User Engine…*) show it with these steps |
+| Update | download the newer release's `install.sh` and run it, in any folder (it finds the installed engine's folder, also one chosen with `ENGINE_DIR`, and keeps its `.env`, the pairing and the data; it stops if the data is there without its `.env`); the images are pinned by digest, so `docker compose pull` alone does not change them. When there is one, the engine's setup page and the app (user menu → *User Engine…*) show it with these steps |
 | Stop / start | `docker compose stop` / `docker compose start` |
 | Logs | `docker compose logs -f engine` |
 | Remove | `docker compose down -v` (deletes the data too), delete the folder, revoke the engine in the app |

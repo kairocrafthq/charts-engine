@@ -69,11 +69,22 @@ function token() {
   const m = /[#&]token=([^&]+)/.exec(location.hash);
   if (m) { sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); }
 }
+// signed out (the button, an expired sign-in, a refused token): the panels close and their refresh loops end, so an
+// open tab never keeps asking with a token the engine refuses (that locks this address out: 429)
+function signOut(why = '') {
+  sessionStorage.removeItem(TOKEN_KEY);
+  for (const id of ['#ds', '#collector', '#access']) { $(id)._panel = null; $(id).replaceChildren(); }
+  shown = false;
+  $('[data-testid=setup-signed-out-why]').textContent = why;
+  settings();
+}
 async function call(method, path, body) {
-  const r = await fetch(API + path, { method, headers: { Authorization: 'Bearer ' + token(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+  const t = token();
+  if (!t) { signOut('Your sign-in on this page ended (it lasts 15 minutes): sign in again.'); throw new Error('Signed out'); }
+  const r = await fetch(API + path, { method, headers: { Authorization: 'Bearer ' + t, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
-  if (r.status === 401) { sessionStorage.removeItem(TOKEN_KEY); settings(); }
+  if (r.status === 401) { signOut(`The engine refused the sign-in (${j.error || 401}): sign in again.`); throw new Error('Signed out'); }
   if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
   return j;
 }
@@ -105,6 +116,7 @@ function settings() {
   $('#signed-out').hidden = !!t;
   $('#signed-in').hidden = !t;
   if (!t) { shown = false; return; }
+  $('[data-testid=setup-signed-out-why]').textContent = '';
   const c = claims(t);
   $('[data-testid=setup-signed-in]').textContent = `Signed in as ${c.dn || c.name}, until ${new Date(c.exp * 1000).toLocaleTimeString()}`;
   if (!shown) {
@@ -121,7 +133,7 @@ $('#signin').addEventListener('click', () => {
   const back = location.href.split('#')[0];
   location.href = `${status.cloud_public_url}/app?engine_signin=${encodeURIComponent(status.engine_id)}&return=${encodeURIComponent(back)}`;
 });
-$('#signout').addEventListener('click', (e) => { e.preventDefault(); sessionStorage.removeItem(TOKEN_KEY); $('#ds').replaceChildren(); $('#collector').replaceChildren(); $('#access').replaceChildren(); settings(); });
+$('#signout').addEventListener('click', (e) => { e.preventDefault(); signOut(); });
 
 $('#pair-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();

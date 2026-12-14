@@ -91,6 +91,25 @@ main() {
   docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is missing (docker compose …)."
   docker info >/dev/null 2>&1 || die "Docker is not running, or this user may not use it (add it to the docker group, or use sudo)."
 
+  # ---- an engine installed already (the compose project kairocraft-engine): updated where it is. Another folder
+  # would get a new .env (new SECRET_KEY, new ClickHouse password) and restart the same project on the same volumes
+  # with it: the database would refuse the engine and its stored secrets (the pairing) could not be read.
+  here=$(docker ps -a --filter label=com.docker.compose.project=kairocraft-engine \
+    --format '{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null | sort -u | head -n 1)
+  if [ -n "$here" ] && [ "$here" != "$DIR" ]; then
+    if [ -n "${ENGINE_DIR:-}" ]; then
+      die "the engine is installed in $here, not $DIR: run this again with ENGINE_DIR=$here (or without ENGINE_DIR)"
+    elif [ -f "$here/.env" ]; then
+      say "The engine is installed in $here: updating it there."
+      DIR="$here"
+    else
+      die "an engine runs from $here, but $here/.env is missing (its passwords and keys): put it back, then run this again"
+    fi
+  elif [ -z "$here" ] && [ ! -f "$DIR/.env" ] && \
+      docker volume ls -q --filter label=com.docker.compose.project=kairocraft-engine 2>/dev/null | grep -q .; then
+    die "the data of an earlier engine is here (Docker volumes kairocraft-engine_*), but not its .env in $DIR: run this with ENGINE_DIR set to the folder you installed it in (its .env goes with the data)"
+  fi
+
   [ -n "${ENGINE_DOMAIN:-}" ] && [ -z "${ACME_EMAIL:-}" ] && die "ENGINE_DOMAIN needs ACME_EMAIL (Let's Encrypt's notices about the certificate)"
   command -v tar >/dev/null 2>&1 || die "tar is missing"
   command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || die "sha256sum (or shasum) is missing"

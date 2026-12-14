@@ -61,5 +61,7 @@ export function accessPanel(body, api) {
       st.log.length ? el('details', {}, el('summary', {}, 'Log'), el('pre', { class: 'small', 'data-testid': 'acc-log', style: { whiteSpace: 'pre-wrap' } }, st.log.join('\n'))) : '');
   }
   render();
-  timer = setInterval(() => { if (!document.body.contains(body)) { clearInterval(timer); return; } if (!body.contains(document.activeElement) || document.activeElement === document.body) render(); }, 5000);
+  const me = {};   // one refresh loop per panel (see collector.js)
+  body._panel = me;
+  timer = setInterval(() => { if (body._panel !== me || !document.body.contains(body)) { clearInterval(timer); return; } if (!body.contains(document.activeElement) || document.activeElement === document.body) render(); }, 5000);
 }
