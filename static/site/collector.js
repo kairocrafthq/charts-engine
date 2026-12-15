@@ -11,7 +11,14 @@ export function collectorPanel(body, api) {
   const dur = (s) => s < 60 ? 'under a minute' : s < 3600 ? `about ${Math.round(s / 60)} min`
     : s < 86400 ? `about ${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : `about ${Math.floor(s / 86400)} d ${Math.round((s % 86400) / 3600)} h`;
   // the running backfill pass: a bar of its files, the symbols still loading and about when it ends
-  const passBar = (p) => {
+  const passBar = (p, l) => {
+    if (!p && l) {   // planning: Vision's files listed for each symbol and dataset first
+      const pct = l.total ? l.done / l.total * 100 : 0;
+      return el('div', { class: 'col-pass', 'data-testid': 'col-listing' },
+        el('div', { class: 'col-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(pct)),
+          'aria-label': 'Planning progress' }, el('span', { style: { width: `${pct.toFixed(1)}%` } })),
+        el('div', { class: 'col-stats' }, `Planning: listing Vision's files, ${l.done.toLocaleString()} of ${l.total.toLocaleString()} symbol and dataset pairs; the download starts after`));
+    }
     if (!p) return '';
     const pct = p.files ? (p.files - p.files_left) / p.files * 100 : 0;
     const now = Date.now() / 1000;
@@ -226,7 +233,7 @@ export function collectorPanel(body, api) {
       el('div', { class: 'help' }, 'Exchanges and data vendors beyond Binance, collected while the collector runs (1m bars; 1h / 4h / 1D from them). Each in its own database with its own data source.'),
       plugBox,
       el('h4', {}, 'Backfill (Binance Vision)'),
-      passBar(st.pass),
+      passBar(st.pass, st.listing),
       el('div', { class: 'col-stats', 'data-testid': 'col-jobs' },
         `Files ${st.files_done} / ${st.files_total}`, st.files_failed ? ` · ${st.files_failed} failed` : '', ` · ${mb(st.bytes)} downloaded · ${st.rows.toLocaleString()} rows`,
         st.current.length ? ` · now: ${st.current.join(', ')}` : '', st.catchup ? ` · REST catch-up ${st.catchup}` : '',

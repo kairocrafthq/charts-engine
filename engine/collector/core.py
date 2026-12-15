@@ -70,6 +70,8 @@ _st = {
     "bytes": 0, "rows": 0, "current": [], "queue": 0, "symbols": [], "catchup": "", "foreign": {},
     # the running backfill pass: its files and symbols, how many are left, its pace (the page's progress bar and ETA)
     "pass": None,
+    # the listing of Vision's files before a pass (symbol and dataset pairs listed / to list): the planning's progress
+    "listing": None,
     "live": {"connections": 0, "streams": 0, "messages": 0, "last_message": 0, "reconnects": 0, "bars": 0, "liqs": 0, "trades": 0},
     "rest": {"calls": 0, "refused": 0, "events": []}, "source": "", "reconciled_at": 0,
     "offline_until": 0,
@@ -456,6 +458,9 @@ def _pairs(s: dict, syms: list[str]) -> list[tuple]:
     return out
 
 
+LIST_PARALLEL = 8   # Vision listings at a time while planning (S3 list requests: no exchange API weight)
+
+
 def _pass_progress(symbols_left: int) -> None:
     """The pass after one more file (under _lock): what is left and, from the pace so far, about when it ends. Files
     differ in size (a month of 1m bars vs a day of metrics), so the estimate firms up as the pass goes."""
@@ -478,29 +483,52 @@ def _backfill(s: dict, syms: list[str]) -> None:
     plan = []
     if _st["state"] == "starting":
         _st["state"] = "planning"   # listing Vision's files of every symbol and dataset (a few minutes the first time)
-    for sym, ds in _pairs(s, syms):
-        full = _planned.get((sym, ds)) != _mark(s, ds)
-        start = s["start"] if full else max(s["start"], recent)
-        if ds in PER_SYMBOL:   # their own window: the last trades_days days
-            start = max(start, (now - timedelta(days=s["trades_days"])).strftime("%Y-%m-%d"))
-        if ds not in vision.PATHS or any(_foreign(t, market_of(sym)) for t in schema.DATASETS[ds]):
-            continue
-        try:
-            for f in vision.files(ds, sym, start, today, market_of(sym)):
-                if done.get(f["key"]) != f["etag"]:
-                    plan.append((ds, sym, f))
-            _planned[(sym, ds)] = _mark(s, ds)
-        except vision.VisionError as e:
-            _err(f"listing {ds} {sym}: {e}")
-        if _stop.is_set():
-            return
+    pairs = [(sym, ds) for sym, ds in _pairs(s, syms)
+             if ds in vision.PATHS and not any(_foreign(t, market_of(sym)) for t in schema.DATASETS[ds])]
+    _st["listing"] = {"done": 0, "total": len(pairs)}
+    found: dict = {}   # (symbol, dataset) -> its files to load
+
+    def lister(work):
+        while not _stop.is_set():
+            with qlock:
+                if not work:
+                    return
+                sym, ds = work.popleft()
+            full = _planned.get((sym, ds)) != _mark(s, ds)
+            start = s["start"] if full else max(s["start"], recent)
+            if ds in PER_SYMBOL:   # their own window: the last trades_days days
+                start = max(start, (now - timedelta(days=s["trades_days"])).strftime("%Y-%m-%d"))
+            try:
+                found[(sym, ds)] = [(ds, sym, f) for f in vision.files(ds, sym, start, today, market_of(sym))
+                                    if done.get(f["key"]) != f["etag"]]
+                _planned[(sym, ds)] = _mark(s, ds)
+            except Exception as e:   # noqa: BLE001 (Vision unreachable, an odd answer: listed again next pass)
+                _err(f"listing {ds} {sym}: {e}")
+            with _lock:
+                if _st["listing"]:
+                    _st["listing"]["done"] += 1
+
+    # listed side by side (one S3 listing is slow, hundreds of symbols took most of an hour one by one), kept in order
+    qlock = threading.Lock()
+    work = collections.deque(pairs)
+    ls = [threading.Thread(target=lister, args=(work,), daemon=True) for _ in range(LIST_PARALLEL)]
+    try:
+        for x in ls:
+            x.start()
+        for x in ls:
+            x.join()
+    finally:
+        _st["listing"] = None
+    if _stop.is_set():
+        return
+    for p in pairs:
+        plan += found.get(p, [])
     left = collections.Counter(sym for _, sym, _ in plan)   # symbol -> its files still to load
     with _lock:
         _st.update(files_total=_st["files_done"] + len(plan), queue=len(plan), state="backfilling" if plan else _st["state"],
                    **{"pass": {"files": len(plan), "files_left": len(plan), "symbols": len(left), "symbols_left": len(left),
                                "started": int(time.time()), "eta": None} if plan else None})
     q = collections.deque(plan)
-    qlock = threading.Lock()
 
     def worker():
         while not _stop.is_set():

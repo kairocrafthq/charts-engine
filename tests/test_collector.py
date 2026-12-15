@@ -337,3 +337,35 @@ class BackfillPass(unittest.TestCase):
             core._backfill({"start": "2026-01-01", "trades_days": 2, "parallel": 1}, ["BTCUSDT"])
         self.assertNotIn(("BTCUSDT", "klines"), core._planned)
         self.assertIsNone(core._st["pass"])
+
+
+class Planning(unittest.TestCase):
+    """Vision's files are listed side by side before a pass, in the pairs' order, with the listing's progress."""
+
+    def test_parallel_in_order(self):
+        import time as _t
+        from unittest import mock
+        from engine.collector import core
+        pairs = [(f"S{i}USDT", "klines") for i in range(24)]
+        seen = []
+
+        def files(ds, sym, start, today, market):
+            seen.append(core._st["listing"]["total"])
+            _t.sleep(0.05)
+            return [{"key": f"k/{sym}.zip", "etag": "e"}]
+        loaded = []
+        with mock.patch.object(core, "_loaded", return_value={}), mock.patch.object(core, "_pairs", return_value=pairs), \
+                mock.patch.object(core.vision, "files", side_effect=files), mock.patch.object(core, "_foreign", return_value=None), \
+                mock.patch.object(core, "_mark", return_value="x"), mock.patch.object(core, "_err"), \
+                mock.patch.object(core, "_load_file", side_effect=lambda ds, sym, f: loaded.append(sym)), \
+                mock.patch("engine.market.invalidate_symbols"):
+            core._stop.clear()
+            t0 = _t.time()
+            core._backfill({"start": "2026-01-01", "trades_days": 2, "parallel": 1}, [p[0] for p in pairs])
+            took = _t.time() - t0
+        self.assertEqual(seen, [24] * 24)
+        self.assertLess(took, 24 * 0.05 * 0.6)              # side by side, not one by one
+        self.assertEqual(loaded, [p[0] for p in pairs])     # loaded in the pairs' order
+        self.assertIsNone(core._st["listing"])
+        for p in pairs:
+            core._planned.pop(p, None)
