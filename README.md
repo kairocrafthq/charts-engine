@@ -561,6 +561,19 @@ asked again. Each source has its own setting on the engine's page: **automatic**
 **manual** (Coverage → *Repair*). Binance, Bybit, OKX, Hyperliquid and CCXT can be repaired; Alpaca, Polygon and Yahoo
 cannot (their markets have sessions, so closed hours look like holes).
 
+**Delete or fill a time range.** On the engine's page (Market Data Collector → *Delete or fill a time range*), for
+chosen tables (the collector's own only), every symbol or a list, and whole UTC days:
+- **Delete**, then, chosen each time, **leave it empty** (the gap repair is told and does not fill those minutes from
+  the exchange; the live streams and the last 36 h's catch-up still write the newest minutes) or **fill it again** from
+  Vision at once.
+- **Fill** loads only the days the chosen tables do not have, from Vision, into those tables only, also before
+  *History from* and for datasets that are off. 1h / 4h / 1D are built from the 1m bars; liquidations have no history
+  on Vision (live only), so they can be deleted but not filled. Trades and order book: a list of at most 20 symbols.
+
+**Parallel downloads.** Vision files are loaded 3 at a time by default, up to 8 (Settings): with many symbols, the
+daily metrics files (365 a year per symbol) make most of the work. Vision publishes no limit; when it pushes back (429
+/ 503), a request waits and is asked again, and the collector runs fewer at a time for a while.
+
 The other markets have the same tables in their own databases, each with its own data source:
 
 | Market | Database | Data source | Notes |

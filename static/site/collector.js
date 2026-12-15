@@ -20,7 +20,10 @@ export function collectorPanel(body, api) {
         el('div', { class: 'col-stats' }, `Planning: listing Vision's files, ${l.done.toLocaleString()} of ${l.total.toLocaleString()} symbol and dataset pairs; the download starts after`));
     }
     if (!p) return '';
-    const pct = p.files ? (p.files - p.files_left) / p.files * 100 : 0;
+    // the whole history, not only this pass: the files loaded before it (kept across restarts) count as done
+    const before = p.loaded_before || 0, all = before + p.files;
+    const pct = all ? (before + p.files - p.files_left) / all * 100 : 0;
+    const complete = (p.universe || p.symbols) - p.symbols_left;
     const now = Date.now() / 1000;
     const end = p.eta ? `${dur(Math.max(0, p.eta - now))} left (ends around ${new Date(p.eta * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(p.eta - now > 86400 ? { weekday: 'short' } : {}) })})`
       : 'estimating the time left…';
@@ -28,7 +31,7 @@ export function collectorPanel(body, api) {
       el('div', { class: 'col-bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(pct)),
         'aria-label': 'Backfill progress' }, el('span', { style: { width: `${pct.toFixed(1)}%` } })),
       el('div', { class: 'col-stats', 'data-testid': 'col-pass-text' },
-        `${Math.floor(pct)} % · ${p.symbols_left} of ${p.symbols} symbols still loading · ${p.files_left.toLocaleString()} files left · ${end}`));
+        `${Math.floor(pct)} % of the history loaded · ${complete.toLocaleString()} of ${(p.universe || p.symbols).toLocaleString()} symbols complete · ${p.files_left.toLocaleString()} files left · ${end}`));
   };
   const mb = (b) => b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`;
   const ago = (s) => s == null ? '–' : s < 120 ? `${s} s` : s < 7200 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`;
@@ -137,6 +140,7 @@ export function collectorPanel(body, api) {
       busy: el('input', { type: 'number', min: 5, max: 80, value: Math.round(s.ceiling_busy * 100), style: { width: '60px' } }),
       idle: el('input', { type: 'number', min: 5, max: 80, value: Math.round(s.ceiling_idle * 100), style: { width: '60px' } }),
       repair: repairSelect(s.repair, 'col-repair'),
+      parallel: el('select', { 'data-testid': 'col-parallel' }, ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => el('option', { value: n, selected: (s.parallel || 3) === n }, String(n)))),
     };
     const save = el('button', { class: 'btn', 'data-testid': 'col-save', onclick: async () => {
       try {
@@ -144,7 +148,7 @@ export function collectorPanel(body, api) {
           symbols: f.symbols.value, live: f.live.checked, datasets: f.ds.filter(([, c]) => c.checked).map(([k]) => k),
           trades_symbols: f.trades.value, trades_days: +f.tdays.value,
           markets: f.mk.filter(([, c]) => c.checked).map(([k]) => k), cm_symbols: f.cm.value,
-          ceiling_busy: +f.busy.value / 100, ceiling_idle: +f.idle.value / 100, repair: f.repair.value });
+          ceiling_busy: +f.busy.value / 100, ceiling_idle: +f.idle.value / 100, repair: f.repair.value, parallel: +f.parallel.value });
         toast('Collector settings saved', 'ok'); form = null; render();
       } catch (e) { toast(e.message, 'error'); }
     } }, 'Save settings');
@@ -156,6 +160,7 @@ export function collectorPanel(body, api) {
         el('label', {}, 'Markets'), el('div', {}, ...f.mk.map(([k, c, t]) => el('label', { style: { display: 'block' } }, c, ' ', t, k === 'cm' ? el('span', {}, ' ', f.cm) : '')),
           el('div', { class: 'help' }, 'Each market has its own database (<database>_cm, <database>_options) and data source (BINANCECM, BVOL). COIN-M volume is in contracts (100 USD for BTC, 10 USD for the others).')),
         el('label', {}, 'History from'), f.start,
+        el('label', {}, 'Parallel downloads'), el('div', {}, f.parallel, el('span', { class: 'help' }, ' Vision files at a time (3 by default, up to 8: faster with many symbols). When Vision pushes back, the collector waits and asks again, and runs fewer at a time for a while.')),
         el('label', {}, 'Datasets'), el('div', {}, ...f.ds.map(([, c, t]) => el('label', { style: { display: 'block' } }, c, ' ', t))),
         el('label', {}, 'Trades'), el('div', {}, f.trades, ' kept ', f.tdays, ' days',
           el('div', { class: 'help' }, 'At most 20 symbols (USDT-M, or COIN-M contracts with COIN-M on): BTCUSDT\'s aggTrades are 20–160 MB a day to download; stored summed per minute and price level.')),
@@ -163,6 +168,80 @@ export function collectorPanel(body, api) {
         el('label', {}, 'API share'), el('div', {}, f.busy, ' % of the IP\'s weight while the engine is in use, ', f.idle, ' % when idle'),
         el('label', {}, 'Gap repair'), el('div', {}, f.repair, el('div', { class: 'help' }, REPAIR_HELP + ' It starts once the backfill has loaded Vision\'s files.'))),
       save);
+  };
+
+  // ---- a time range of chosen tables: deleted (left empty or filled again, chosen each time) or filled
+  const AGG = ['backtest_1h_klines', 'backtest_4h_klines', 'backtest_1d_klines'];
+  const rangeTool = () => {
+    const box = el('details', { class: 'col-range', 'data-testid': 'col-range' });
+    const day = (d) => d.toISOString().slice(0, 10);
+    const market = el('select', { 'data-testid': 'col-range-market' });
+    const tablesBox = el('div', { class: 'col-range-tables' });
+    const symbols = el('input', { placeholder: 'empty: every symbol; or BTCUSDT ETHUSDT', 'data-testid': 'col-range-symbols', style: { width: '300px' } });
+    const from = el('input', { type: 'date', value: day(new Date(Date.now() - 7 * 86400e3)), 'data-testid': 'col-range-from' });
+    const to = el('input', { type: 'date', value: day(new Date(Date.now() - 86400e3)), 'data-testid': 'col-range-to' });
+    const after = [['empty', 'leave it empty (the gap repair does not fill it again)'], ['refill', 'fill it again from Vision now']]
+      .map(([v, txt], i) => [v, el('input', { type: 'radio', name: 'col-range-after', value: v, checked: i === 0, 'data-testid': `col-range-after-${v}` }), txt]);
+    const warn = el('div', { class: 'help', 'data-testid': 'col-range-warn' });
+    const job = el('div', { class: 'col-stats', 'data-testid': 'col-range-job' });
+    let checks = [], shownFor = '';
+    const chosen = () => checks.filter(([, c]) => c.checked).map(([n]) => n);
+    const check = () => {
+      const c = chosen(), m1 = c.includes('backtest_1m_klines'), agg = AGG.filter((x) => c.includes(x));
+      warn.textContent = (m1 && agg.length < 3) || (!m1 && agg.length)
+        ? '1h / 4h / 1D are built from the 1m bars: deleted alone they no longer match the 1m bars; filled alone they are built from the 1m bars there are.' : '';
+    };
+    const body = () => {
+      const syms = symbols.value.split(/[\s,]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+      return { market: market.value || 'um', tables: chosen(), symbols: syms, from: from.value, to: to.value };
+    };
+    const run = async (fn, what) => { try { await fn(); toast(what, 'ok'); render(); } catch (e) { toast(e.message, 'error'); } };
+    const del = el('button', { class: 'btn danger', 'data-testid': 'col-range-delete', onclick: () => {
+      const b = body(), refill = after.find(([, r]) => r.checked)[0] === 'refill';
+      if (!b.tables.length) { toast('Choose at least one table', 'error'); return; }
+      if (!window.confirm(`Delete ${b.tables.join(', ')} from ${b.from} to ${b.to} (UTC days, both included) for ${b.symbols.length ? b.symbols.join(', ') : 'every symbol'}? ${refill ? 'Then filled again from Vision.' : 'It stays empty.'}`)) return;
+      run(() => api.rangeDelete({ ...b, refill }), 'Deleting');
+    } }, 'Delete…');
+    const fillBtn = el('button', { class: 'btn primary', 'data-testid': 'col-range-fill', onclick: () => {
+      const b = body();
+      if (!b.tables.length) { toast('Choose at least one table', 'error'); return; }
+      run(() => api.rangeFill(b), 'Filling');
+    } }, 'Fill');
+    const cancel = el('button', { class: 'btn small', 'data-testid': 'col-range-cancel', onclick: () => run(() => api.rangeCancel(), 'Cancelled') }, 'Cancel');
+    box.append(el('summary', {}, 'Delete or fill a time range'),
+      el('div', { class: 'help' }, 'Whole UTC days, both included. Fill loads only the days the chosen tables do not have, from Binance Vision, whatever History from and Datasets say. Liquidations come from the live streams only: they can be deleted, not filled.'),
+      el('div', { class: 'form-grid' },
+        el('label', {}, 'Market'), market,
+        el('label', {}, 'Tables'), el('div', {}, tablesBox, warn),
+        el('label', {}, 'Symbols'), symbols,
+        el('label', {}, 'Days'), el('div', {}, from, ' to ', to),
+        el('label', {}, 'After a delete'), el('div', {}, ...after.map(([, r, txt]) => el('label', { style: { display: 'block' } }, r, ' ', txt)))),
+      el('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } }, fillBtn, del), job);
+    box.fill = (st) => {
+      const ms = Object.keys(st.range_tables || {});
+      const key = ms.join(',') + '|' + (market.value || 'um');
+      if (key !== shownFor) {   // the market's tables (made again only when the markets change)
+        const cur = market.value || 'um';
+        market.replaceChildren(...ms.map((m) => el('option', { value: m, selected: m === cur }, { um: 'USDT-M', cm: 'COIN-M', options: 'Options (BVOL)' }[m] || m)));
+        market.parentElement && (market.disabled = ms.length < 2);
+        const ts = (st.range_tables || {})[market.value || 'um'] || [];
+        checks = ts.map((x) => [x.table, el('input', { type: 'checkbox', 'data-testid': `col-range-t-${x.table}`, onchange: check }), x.from]);
+        tablesBox.replaceChildren(...checks.map(([n, c, src]) => el('label', { style: { display: 'block' } }, c, ' ', n, el('span', { class: 'help' }, ` (${src})`))));
+        market.onchange = () => { shownFor = ''; box.fill(info); };
+        shownFor = ms.join(',') + '|' + (market.value || 'um');
+        check();
+      }
+      const j = st.job;
+      if (!j) { job.replaceChildren(); return; }
+      const running = !['done', 'error', 'cancelled'].includes(j.state);
+      const what = `${j.kind === 'delete' ? 'Delete' : 'Fill'} ${j.tables.join(', ')} ${j.start} to ${j.end}${j.symbols.length ? ' for ' + j.symbols.join(', ') : ''}`;
+      const files = j.files ? ` · files ${j.files_done.toLocaleString()} / ${j.files.toLocaleString()}${j.files_failed ? `, ${j.files_failed} failed` : ''}` : '';
+      const del = j.kind === 'delete' ? ` · ${j.rows_deleted.toLocaleString()} rows deleted` : '';
+      const eta = running && j.eta ? ` · ${dur(Math.max(0, j.eta - Date.now() / 1000))} left` : '';
+      const state = j.state === 'listing' ? `listing Vision's files (${j.listed || 0} / ${j.to_list || 0})` : j.state === 'error' ? `error: ${j.error}` : j.state;
+      job.replaceChildren(el('span', {}, `${what}: ${state}${del}${files}${eta}`), running ? el('span', {}, ' ', cancel) : '');
+    };
+    return box;
   };
 
   const coverage = () => {
@@ -209,6 +288,7 @@ export function collectorPanel(body, api) {
     const s = st.settings;
     info = st;
     covBox.fill();
+    rangeBox.fill(st);
     const running = s.enabled;
     form ||= settingsForm(s);
     plugBox ||= plugins(s, st.plugins || {});
@@ -235,7 +315,7 @@ export function collectorPanel(body, api) {
       el('h4', {}, 'Backfill (Binance Vision)'),
       passBar(st.pass, st.listing),
       el('div', { class: 'col-stats', 'data-testid': 'col-jobs' },
-        `Files ${st.files_done} / ${st.files_total}`, st.files_failed ? ` · ${st.files_failed} failed` : '', ` · ${mb(st.bytes)} downloaded · ${st.rows.toLocaleString()} rows`,
+        `Since the engine started: files ${st.files_done.toLocaleString()} / ${st.files_total.toLocaleString()}`, st.files_failed ? ` · ${st.files_failed} failed` : '', ` · ${mb(st.bytes)} downloaded · ${st.rows.toLocaleString()} rows`,
         st.current.length ? ` · now: ${st.current.join(', ')}` : '', st.catchup ? ` · REST catch-up ${st.catchup}` : '',
         ` · ${st.symbols.length} symbols`),
       el('div', { class: 'col-stats', 'data-testid': 'col-repair-state' },
@@ -253,9 +333,11 @@ export function collectorPanel(body, api) {
         ...st.overview.filter((r) => !r.error).map((r) => el('tr', { 'data-table': r.table }, el('td', {}, r.table + (r.ours ? '' : ' (not ours)')), el('td', {}, r.symbols),
           el('td', {}, fmtT(r.first)), el('td', {}, fmtT(r.last)), el('td', {}, ago(r.lag)), el('td', {}, r.rows.toLocaleString()), el('td', {}, mb(r.bytes))))),
       covBox,
+      rangeBox,
       st.errors.length ? el('details', {}, el('summary', {}, `Recent errors (${st.errors.length})`), el('ul', { 'data-testid': 'col-errors' }, ...st.errors.map((e) => el('li', {}, `${fmtT(e.at)} ${e.msg}`)))) : '');
   }
   const covBox = coverage();
+  const rangeBox = rangeTool();
   let termsBox = null;
   render();
   // no refresh while something is typed or chosen in this panel (it would take the focus away)

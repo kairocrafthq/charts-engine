@@ -461,6 +461,19 @@ class Handler(BaseHTTPRequestHandler):
                 b = self._body()
                 return self._json({"files": collector.refetch(str(b.get("symbol") or "").upper(), str(b.get("from") or "")[:10],
                                                               str(b.get("to") or "")[:10])})
+            if what == "range":   # a time range of chosen tables: deleted (left empty or filled again) or filled
+                from engine.collector import ranges
+                b = self._body() if method == "POST" else {}
+                act = sub[1] if len(sub) > 1 else ""
+                args = (str(b.get("market") or "um"), list(b.get("tables") or []), list(b.get("symbols") or []),
+                        str(b.get("from") or ""), str(b.get("to") or ""))
+                if method == "POST" and act == "delete":
+                    return self._json({"job": ranges.delete(*args, refill=bool(b.get("refill")))})
+                if method == "POST" and act == "fill":
+                    return self._json({"job": ranges.fill(*args)})
+                if method == "POST" and act == "cancel":
+                    ranges.cancel()
+                    return self._json({"job": ranges.status()})
             if method == "DELETE" and what == "data":
                 if collector.settings()["enabled"]:
                     raise HttpError(400, "Pause the collector first")

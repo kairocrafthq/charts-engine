@@ -332,14 +332,14 @@ def _um_universe(s: dict) -> list[str]:
     return sorted(perp, key=lambda x: -(tick.get(x) or {}).get("qvol", 0))[:s["top_n"]]
 
 
-def _aggregate(symbol: str | None, start: str, end: str, market: str | None = None) -> None:
+def _aggregate(symbol: str | None, start: str, end: str, market: str | None = None, tables=None) -> None:
     """1h / 4h / 1D bars from the 1m bars of [start, end), whole bars: the range is widened to the bar edges at both
     ends (a repaired hole rebuilds its whole day, never a day cut at the hole's end); without a symbol: every symbol
     of the market. The forming bar is written too (the chart shows it); the backtester skips it until it closes."""
     c = _client()
     m = market or (market_of(symbol) if symbol else "um")
     for table, sec in schema.AGG.items():
-        if _foreign(table, m):
+        if _foreign(table, m) or (tables is not None and table not in tables):
             continue
         cond = "symbol = {s:String} AND " if symbol else ""
         c.execute(
@@ -378,16 +378,17 @@ def _loaded() -> dict:
 _AGG_IN = "id UInt64, price Float64, qty Float64, first UInt64, last UInt64, t UInt64, maker String"
 
 
-def _load_trades(symbol: str, day: str, data: bytes) -> int:
+def _load_trades(symbol: str, day: str, data: bytes, want=lambda tb: True) -> int:
     """A day of aggTrades summed per minute and price in ClickHouse (the CSV streamed, never parsed in Python):
     takers bought when the buyer is not the maker."""
     c, m = _client(), market_of(symbol)
-    c._request(
-        f"INSERT INTO {_t('footprint_1m', m)} SELECT {{s:String}}, toStartOfMinute(toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000))) AS m, "
-        f"price, sumIf(qty, lower(maker) NOT IN ('true', '1')), sumIf(qty, lower(maker) IN ('true', '1')) "
-        f"FROM input('{_AGG_IN}') GROUP BY m, price FORMAT CSV",
-        {"s": symbol}, body=vision.csv_chunks(data), timeout=600)
-    if not _foreign("klines_1s", m):   # a second pass: 1-second bars (open / close by trade id)
+    if want("footprint_1m"):
+        c._request(
+            f"INSERT INTO {_t('footprint_1m', m)} SELECT {{s:String}}, toStartOfMinute(toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000))) AS m, "
+            f"price, sumIf(qty, lower(maker) NOT IN ('true', '1')), sumIf(qty, lower(maker) IN ('true', '1')) "
+            f"FROM input('{_AGG_IN}') GROUP BY m, price FORMAT CSV",
+            {"s": symbol}, body=vision.csv_chunks(data), timeout=600)
+    if want("klines_1s") and not _foreign("klines_1s", m):   # a second pass: 1-second bars (open / close by trade id)
         c._request(
             f"INSERT INTO {_t('klines_1s', m)} SELECT {{s:String}}, toDateTime(intDiv(if(t > 100000000000000, intDiv(t, 1000), t), 1000)) AS sec, "
             f"argMin(price, id), max(price), min(price), argMax(price, id), sum(qty), sumIf(qty, lower(maker) NOT IN ('true', '1')), "
@@ -411,30 +412,35 @@ def _load_bvol(symbol: str, day: str, data: bytes) -> int:
                                f"AND toDate(timestamp) = {{d:String}}", {"s": symbol, "d": day})[0]["n"])
 
 
-def _load_file(dataset: str, symbol: str, f: dict) -> None:
+def _load_file(dataset: str, symbol: str, f: dict, only: set | None = None) -> None:
+    """A Vision file into its dataset's tables; with `only`: into those tables only (a fill of chosen tables), and
+    then marked loaded only when it went into every table of its dataset."""
     data = vision.download(f["key"])
     m = market_of(symbol)
+    want = (lambda tb: True) if only is None else (lambda tb: tb in only)
     if dataset == "trades":
-        n = _load_trades(symbol, f["start"], data)
+        n = _load_trades(symbol, f["start"], data, want)
     elif dataset == "bvol":
-        n = _load_bvol(symbol, f["start"], data)
+        n = _load_bvol(symbol, f["start"], data) if want("backtest_1m_klines") else 0
     else:
-        n = _insert(vision.parse(dataset, symbol, data, contract_sizes().get(symbol, 0.0) if m == "cm" else 0.0), m)
+        rows = vision.parse(dataset, symbol, data, contract_sizes().get(symbol, 0.0) if m == "cm" else 0.0)
+        n = _insert({k: v for k, v in rows.items() if want(k)}, m)
     day0 = f["start"]
     end = (datetime.strptime(day0, "%Y-%m-%d") + (timedelta(days=1) if f["period"] == "daily" else timedelta(days=32))).strftime("%Y-%m-%d")
     if f["period"] == "monthly":
         end = end[:8] + "01"
     if dataset in ("klines", "bvol"):
-        _aggregate(symbol, day0 + " 00:00:00", end + " 00:00:00")
-    if dataset == "funding" and not _foreign("funding_rates", m):
+        _aggregate(symbol, day0 + " 00:00:00", end + " 00:00:00", tables=None if only is None else only)
+    if dataset == "funding" and want("funding_rates") and not _foreign("funding_rates", m):
         # the mark price at the settlement: the minute's open (Vision's funding files carry none)
         _client().execute(
             f"INSERT INTO {_t('funding_rates', m)} SELECT f.symbol, f.funding_time, f.funding_rate, k.open FROM "
             f"{_t('funding_rates', m)} AS f FINAL INNER JOIN {_t('backtest_1m_klines', m)} AS k FINAL "
             f"ON k.symbol = f.symbol AND k.timestamp = f.funding_time WHERE f.symbol = {{s:String}} AND f.mark_price = 0",
             {"s": symbol})
-    _client().insert(_t("collector_files"), [{"path": f["key"], "etag": f["etag"], "rows": n,
-                                             "loaded_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}])
+    if only is None or all(tb in only for tb in schema.DATASETS[dataset]):
+        _client().insert(_t("collector_files"), [{"path": f["key"], "etag": f["etag"], "rows": n,
+                                                 "loaded_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}])
     with _lock:
         _st["bytes"] += len(data)
         _st["rows"] += n
@@ -459,6 +465,29 @@ def _pairs(s: dict, syms: list[str]) -> list[tuple]:
 
 
 LIST_PARALLEL = 8   # Vision listings at a time while planning (S3 list requests: no exchange API weight)
+
+
+def _pool(items, n: int, fn, stop=None) -> None:
+    """fn(item) for every item, n at a time (fewer while Vision pushes back: vision.allowed), until done or stopped."""
+    work = collections.deque(items)
+    wl = threading.Lock()
+
+    def run(i):
+        while not _stop.is_set() and not (stop and stop.is_set()):
+            if i >= vision.allowed(n):   # Vision pushed back lately: this one waits
+                time.sleep(2)
+                continue
+            with wl:
+                if not work:
+                    return
+                item = work.popleft()
+            fn(item)
+
+    ts = [threading.Thread(target=run, args=(i,), daemon=True) for i in range(max(1, n))]
+    for x in ts:
+        x.start()
+    for x in ts:
+        x.join()
 
 
 def _pass_progress(symbols_left: int) -> None:
@@ -488,35 +517,25 @@ def _backfill(s: dict, syms: list[str]) -> None:
     _st["listing"] = {"done": 0, "total": len(pairs)}
     found: dict = {}   # (symbol, dataset) -> its files to load
 
-    def lister(work):
-        while not _stop.is_set():
-            with qlock:
-                if not work:
-                    return
-                sym, ds = work.popleft()
-            full = _planned.get((sym, ds)) != _mark(s, ds)
-            start = s["start"] if full else max(s["start"], recent)
-            if ds in PER_SYMBOL:   # their own window: the last trades_days days
-                start = max(start, (now - timedelta(days=s["trades_days"])).strftime("%Y-%m-%d"))
-            try:
-                found[(sym, ds)] = [(ds, sym, f) for f in vision.files(ds, sym, start, today, market_of(sym))
-                                    if done.get(f["key"]) != f["etag"]]
-                _planned[(sym, ds)] = _mark(s, ds)
-            except Exception as e:   # noqa: BLE001 (Vision unreachable, an odd answer: listed again next pass)
-                _err(f"listing {ds} {sym}: {e}")
-            with _lock:
-                if _st["listing"]:
-                    _st["listing"]["done"] += 1
+    def lister(pair):
+        sym, ds = pair
+        full = _planned.get((sym, ds)) != _mark(s, ds)
+        start = s["start"] if full else max(s["start"], recent)
+        if ds in PER_SYMBOL:   # their own window: the last trades_days days
+            start = max(start, (now - timedelta(days=s["trades_days"])).strftime("%Y-%m-%d"))
+        try:
+            found[(sym, ds)] = [(ds, sym, f) for f in vision.files(ds, sym, start, today, market_of(sym))
+                                if done.get(f["key"]) != f["etag"]]
+            _planned[(sym, ds)] = _mark(s, ds)
+        except Exception as e:   # noqa: BLE001 (Vision unreachable, an odd answer: listed again next pass)
+            _err(f"listing {ds} {sym}: {e}")
+        with _lock:
+            if _st["listing"]:
+                _st["listing"]["done"] += 1
 
     # listed side by side (one S3 listing is slow, hundreds of symbols took most of an hour one by one), kept in order
-    qlock = threading.Lock()
-    work = collections.deque(pairs)
-    ls = [threading.Thread(target=lister, args=(work,), daemon=True) for _ in range(LIST_PARALLEL)]
     try:
-        for x in ls:
-            x.start()
-        for x in ls:
-            x.join()
+        _pool(pairs, LIST_PARALLEL, lister)
     finally:
         _st["listing"] = None
     if _stop.is_set():
@@ -527,43 +546,36 @@ def _backfill(s: dict, syms: list[str]) -> None:
     with _lock:
         _st.update(files_total=_st["files_done"] + len(plan), queue=len(plan), state="backfilling" if plan else _st["state"],
                    **{"pass": {"files": len(plan), "files_left": len(plan), "symbols": len(left), "symbols_left": len(left),
+                               "universe": len({x for x, _ in pairs}), "loaded_before": sum(1 for v in done.values() if v),
                                "started": int(time.time()), "eta": None} if plan else None})
     q = collections.deque(plan)
 
-    def worker():
-        while not _stop.is_set():
-            with qlock:
-                if not q:
-                    return
-                ds, sym, f = q.popleft()
-            name = f["key"].rsplit("/", 1)[-1]
+    def worker(item):
+        ds, sym, f = item
+        name = f["key"].rsplit("/", 1)[-1]
+        with _lock:
+            _st["current"].append(name)
+        try:
+            _load_file(ds, sym, f)
             with _lock:
-                _st["current"].append(name)
-            try:
-                _load_file(ds, sym, f)
-                with _lock:
-                    _st["files_done"] += 1
-            except Exception as e:   # noqa: BLE001
-                with _lock:
-                    _st["files_failed"] += 1
-                # listed in full again on the next pass (a few minutes later): a file that failed (the connection
-                # dropped) is loaded then, even one older than the recent days an ordinary pass looks at
-                _planned.pop((sym, ds), None)
-                _err(f"{name}: {e}")
-            finally:
-                with _lock:
-                    _st["current"].remove(name)
-                    _st["queue"] = len(q)
-                    left[sym] -= 1
-                    if left[sym] <= 0:
-                        del left[sym]
-                    _pass_progress(len(left))
+                _st["files_done"] += 1
+        except Exception as e:   # noqa: BLE001
+            with _lock:
+                _st["files_failed"] += 1
+            # listed in full again on the next pass (a few minutes later): a file that failed (the connection
+            # dropped) is loaded then, even one older than the recent days an ordinary pass looks at
+            _planned.pop((sym, ds), None)
+            _err(f"{name}: {e}")
+        finally:
+            with _lock:
+                _st["current"].remove(name)
+                _st["queue"] = max(0, _st["queue"] - 1)
+                left[sym] -= 1
+                if left[sym] <= 0:
+                    del left[sym]
+                _pass_progress(len(left))
 
-    ts = [threading.Thread(target=worker, daemon=True) for _ in range(s["parallel"])]
-    for t in ts:
-        t.start()
-    for t in ts:
-        t.join()
+    _pool(q, s["parallel"], worker)
     with _lock:
         _st["pass"] = None
     if plan:   # new symbols or days: the app's symbol list (first / last bar) again
@@ -1104,7 +1116,9 @@ def status() -> dict:
             "tables": len(x.cfg.get("tables") or {}), "live": x.cfg.get("live") or "", "enabled": bool(x.cfg.get("enabled")),
             "bundled": x.cfg.get("url", "").rstrip("/") == "http://clickhouse:8123"}
            for x in datasources.sources(enabled_only=False) if datasources.is_collector(x.cfg)]
-    return {**st, "sources": own, "settings": _masked(s), "plugins": runner.status(), "repair": repair.status(), "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
+    from . import ranges
+    return {**st, "sources": own, "job": ranges.status(), "range_tables": {m: ranges.tables(m) for m in _markets(s)},
+            "settings": _masked(s), "plugins": runner.status(), "repair": repair.status(), "terms_version": TERMS_VERSION, "terms": terms_accepted(), "terms_text": _terms.TEXT,
             "errors": list(_errors)[:20], "overview": overview() if st["state"] not in ("off",) else [],
             "budget": {"used": u.get("used", 0) if time.time() - u.get("at", 0) < 60 else 0,
                        "limit": live.PROVIDERS[PROVIDER]["weight_limit"], "ceiling": _ceiling(),

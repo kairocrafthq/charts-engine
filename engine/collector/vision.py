@@ -5,6 +5,9 @@ import csv
 import hashlib
 import io
 import re
+import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -37,12 +40,47 @@ class VisionError(Exception):
     pass
 
 
+# Vision publishes no request limit. When it pushes back (429 / 503 / S3's SlowDown) a request waits and is asked
+# again (its Retry-After, else 1, 2, 4 … s), and the collector runs fewer requests at a time for a while (allowed()).
+RETRIES = 4
+BACKOFF_CODES = (429, 500, 502, 503, 504)
+COOL = 300   # seconds without a push-back before one more step of parallelism comes back
+_slow = {"level": 0, "at": 0.0}
+_slow_lock = threading.Lock()
+
+
+def _pushed_back() -> None:
+    with _slow_lock:
+        _slow["level"] = min(3, _slow["level"] + 1)
+        _slow["at"] = time.time()
+
+
+def allowed(n: int) -> int:
+    """Of n requests at a time, how many may run now: halved for each recent push-back (8 → 4 → 2 → 1), a step back
+    every COOL seconds without one."""
+    with _slow_lock:
+        while _slow["level"] and time.time() - _slow["at"] > COOL:
+            _slow["level"] -= 1
+            _slow["at"] += COOL
+        return max(1, n >> _slow["level"])
+
+
 def _get(url: str, timeout: float = 60) -> bytes:
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
-            return r.read()
-    except Exception as e:   # noqa: BLE001
-        raise VisionError(f"{url.rsplit('/', 1)[-1] or url}: {e}") from None
+    for i in range(RETRIES + 1):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code not in BACKOFF_CODES or i == RETRIES:
+                raise VisionError(f"{url.rsplit('/', 1)[-1] or url}: {e}") from None
+            _pushed_back()
+            wait = e.headers.get("Retry-After") if e.headers else None
+            time.sleep(min(60.0, float(wait)) if wait and wait.isdigit() else 2.0 ** i)
+        except Exception as e:   # noqa: BLE001 (a dropped connection, a timeout: asked again a little later)
+            if i == RETRIES:
+                raise VisionError(f"{url.rsplit('/', 1)[-1] or url}: {e}") from None
+            time.sleep(2.0 ** i)
+    raise VisionError(url)
 
 
 def listing(prefix: str) -> list[dict]:

@@ -105,6 +105,9 @@ const colApi = {
   repair: (source, symbol = '') => call('POST', 'admin/collector/repair', { source, symbol }),
   refetch: (symbol, from, to) => call('POST', 'admin/collector/refetch', { symbol, from, to }),
   dropData: () => call('DELETE', 'admin/collector/data'),
+  rangeDelete: (b) => call('POST', 'admin/collector/range/delete', b),
+  rangeFill: (b) => call('POST', 'admin/collector/range/fill', b),
+  rangeCancel: () => call('POST', 'admin/collector/range/cancel', {}),
 };
 const accApi = { status: () => call('GET', 'admin/access'), save: (s) => call('PUT', 'admin/access', s) };
 let shown = false;
