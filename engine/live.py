@@ -11,6 +11,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PROVIDERS = {
@@ -72,11 +73,18 @@ def usage() -> dict:
         return {k: dict(v) for k, v in _rl.items()}
 
 
+def ascii_url(url: str) -> str:
+    """The URL with its non-ASCII characters percent-encoded (UTF-8), the rest kept as it is (escapes already in it,
+    the query's separators). Symbols can be non-ASCII (Binance lists some with Chinese names, e.g. 我踏马来了USDT):
+    urllib refuses such a URL outright (UnicodeEncodeError), which looked like a failed request on every retry."""
+    return urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%~")
+
+
 def _get(provider: str, path: str, timeout: float = 15):
     """GET a path of the provider's REST API, or an absolute URL on the same exchange (same IP budget)."""
     _guard(provider)
     url = path if path.startswith("https://") else PROVIDERS[provider]["rest"] + path
-    req = urllib.request.Request(url, headers={"User-Agent": "charting/1.0"})
+    req = urllib.request.Request(ascii_url(url), headers={"User-Agent": "charting/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             _note(provider, r.headers)

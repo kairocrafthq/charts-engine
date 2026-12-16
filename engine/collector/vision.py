@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timezone
 
+from ..live import ascii_url
+
 LIST_URL = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
 FILE_URL = "https://data.binance.vision/"
 NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
@@ -68,7 +70,7 @@ def allowed(n: int) -> int:
 def _get(url: str, timeout: float = 60) -> bytes:
     for i in range(RETRIES + 1):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+            with urllib.request.urlopen(urllib.request.Request(ascii_url(url), headers=UA), timeout=timeout) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code not in BACKOFF_CODES or i == RETRIES:

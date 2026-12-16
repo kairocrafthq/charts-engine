@@ -77,6 +77,44 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class NonAsciiSymbols(unittest.TestCase):
+    """Symbols with Chinese names (Binance lists some, e.g. 我踏马来了USDT): their URLs are percent-encoded, so the
+    files download instead of failing on every retry (urllib refuses a non-ASCII URL)."""
+
+    def test_ascii_url(self):
+        from engine.live import ascii_url
+        u = "https://data.binance.vision/data/futures/um/daily/metrics/我踏马来了USDT/我踏马来了USDT-metrics-2026-05-06.zip"
+        e = ascii_url(u)
+        self.assertTrue(e.isascii())
+        self.assertIn("/metrics/%E6%88%91%E8%B8%8F%E9%A9%AC%E6%9D%A5%E4%BA%86USDT/", e)
+        # an ASCII URL and one already encoded stay as they are (no double encoding; the query kept)
+        for same in ["https://fapi.binance.com/fapi/v1/klines?symbol=BTCUSDT&interval=1m&limit=1000",
+                     "https://s3.example/data.binance.vision?prefix=data%2Fx%2F&marker="]:
+            self.assertEqual(ascii_url(same), same)
+        self.assertEqual(ascii_url("https://x/klines?symbol=币安人生USDT&limit=1"),
+                         "https://x/klines?symbol=%E5%B8%81%E5%AE%89%E4%BA%BA%E7%94%9FUSDT&limit=1")
+
+    def test_vision_download_requests_the_encoded_url(self):
+        from unittest import mock
+        seen = []
+
+        class R:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return self.body
+
+        def fake(req, timeout=0):
+            seen.append(req.full_url)
+            return R(b"abc" if not req.full_url.endswith(".CHECKSUM") else
+                     b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  x.zip")
+
+        with mock.patch.object(vision.urllib.request, "urlopen", fake):
+            self.assertEqual(vision.download("data/futures/um/daily/metrics/我踏马来了USDT/我踏马来了USDT-metrics-2026-05-06.zip"), b"abc")
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(u.isascii() for u in seen), seen)
+
+
 class Markets(unittest.TestCase):
     """Phase 4: COIN-M and options next to USDT-M (a symbol's market from its name; their Vision folders)."""
 

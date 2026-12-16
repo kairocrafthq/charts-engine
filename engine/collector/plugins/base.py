@@ -26,6 +26,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from ...live import ascii_url
+
 UA = {"User-Agent": "kairocraft-collector"}
 
 
@@ -66,7 +68,7 @@ def http_json(url: str, *, data=None, headers=None, timeout: float = 30, throttl
     if body is not None:
         h["Content-Type"] = "application/json"
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=h), timeout=timeout) as r:
+        with urllib.request.urlopen(urllib.request.Request(ascii_url(url), data=body, headers=h), timeout=timeout) as r:
             return json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
         text = e.read()[:300].decode(errors="replace")
