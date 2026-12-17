@@ -21,6 +21,7 @@ import urllib.request
 import json
 
 from . import cloudrpc, config, jwt
+from . import events
 
 PRODUCT = "charts"
 
@@ -202,15 +203,15 @@ def renew_now(reason: str = "") -> bool:
     from . import localstore
     localstore.upsert("engine", [{"id": "licence", "token": out["token"], "updated_at": time.time()}])
     if reason:
-        print(f"User Engine: licence renewed ({reason}): {claims['plan']}, until "
-              f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(claims['exp']))} UTC", file=sys.stderr)
+        events.log("licence.renewed", f"Licence renewed ({reason}): {claims['plan'].capitalize()}, valid until "
+                   f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(claims['exp']))} UTC", plan=claims["plan"], reason=reason)
     return True
 
 
 def _drop(why: str, refused: bool = False) -> None:
     with _tlock:
         if _tok["claims"] or _tok["error"] != why:
-            print(f"User Engine: no valid licence: {why}", file=sys.stderr)
+            events.log("licence.lost", f"No valid licence: {why}. The engine serves nothing until it renews.", level="error")
         _tok.update(token="", claims=None, error=why, at=time.time(), want=False)
     if refused:
         _note_collect(refused=True)
@@ -288,7 +289,7 @@ def start_loop() -> None:
                 elif not key:
                     _drop("not paired")
             except Exception as e:   # noqa: BLE001
-                print(f"licence: {type(e).__name__}: {e}", file=sys.stderr)
+                events.log("licence.error", f"The licence renewal failed (tried again in a minute): {type(e).__name__}: {e}", level="warn")
             last_key = key
             time.sleep(20 if not _tok["claims"] else 60)
     threading.Thread(target=loop, daemon=True, name="licence").start()

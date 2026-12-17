@@ -4,6 +4,7 @@ import threading
 import time
 
 from . import ch, datasources, flow, live
+from . import events
 from .tradfi_names import NAMES as TRADFI_NAMES
 
 TIMEFRAMES = datasources.APP_TFS
@@ -43,7 +44,7 @@ def symbols() -> list[dict]:
                     try:
                         hist = _source_symbols(src)
                     except ch.CHError as e:
-                        print(f"symbols from {src.prefix} failed: {e}")
+                        events.log("market.error", f"The symbols of {src.prefix} could not be loaded: {e}", level="warn", source=src.prefix)
                 live_syms = set(live.symbols(src.live)) if src.live else set()
                 seen = set()
                 for h in hist:
@@ -211,7 +212,7 @@ def quotes(keys: list[str]) -> dict:
                 f"  WHERE {S} IN {{syms:Array(String)}} ORDER BY {S}, {T} DESC LIMIT {per} BY {S}"
                 f") GROUP BY {S}", {"syms": syms})
         except ch.CHError as e:
-            print(f"quotes {prefix}: {e}")
+            events.log("market.error", f"Quotes from {prefix} failed: {e}", level="warn", keep=False, source=prefix)
             continue
         for r in rows:
             c, t = r["c"], r["t"]

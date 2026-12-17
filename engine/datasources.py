@@ -12,6 +12,7 @@ import time
 import uuid
 
 from . import ch, config, live, localstore, secretbox
+from . import events
 
 
 # App timeframes: id -> seconds (1M is nominal)
@@ -193,7 +194,7 @@ def sources(enabled_only: bool = True) -> list[Source]:
                 try:
                     built.append(Source(cfg))
                 except Exception as e:  # bad config must not break the app
-                    print(f"datasource {cfg.get('prefix')}: {e}")
+                    events.log("datasource.error", f"The data source {cfg.get('prefix')} could not be loaded: {e}", level="warn", source=cfg.get("prefix"))
             _cache["sources"], _cache["at"] = built, time.time()
         return [s for s in _cache["sources"] if s.cfg["enabled"] or not enabled_only]
 

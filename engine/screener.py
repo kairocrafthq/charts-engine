@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 
 from . import datasources, live, market, plans
+from . import events
 from .cloudrpc import user_fn
 
 BT_URL = os.environ.get("BACKTESTER_URL", "http://127.0.0.1:8090").rstrip("/")
@@ -186,7 +187,7 @@ def run(uid: str, spec: dict, timeout: float = 120) -> dict:
         try:
             tick = live.tickers(src.live)
         except Exception as e:  # the screen works without the exchange's 24h numbers
-            print(f"screener tickers: {e}")
+            events.log("screener.error", f"The screener could not load the tickers: {e}", level="warn")
     for r in res["rows"]:
         t = tick.get(r["symbol"])
         r["symbol"] = f"{src.prefix}:{r['symbol']}"
@@ -251,5 +252,5 @@ def warm_up() -> None:
             src = _source(None)
             bt("/screen", {"source": source_cfg(src), "tf": "1h", "conds": [], "columns": []}, timeout=600)
         except Exception as e:
-            print(f"screener warm-up: {e}")
+            events.log("screener.error", f"The screener's warm-up failed: {e}", level="warn")
     threading.Thread(target=go, name="screener-warmup", daemon=True).start()

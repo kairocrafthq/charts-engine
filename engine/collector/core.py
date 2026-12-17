@@ -19,6 +19,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 
 from .. import ch, config, live, localstore
+from .. import events
 from . import schema, vision
 from .plugins import PLUGINS
 from .ws import WebSocket, WSClosed
@@ -263,7 +264,7 @@ def _markets(s: dict) -> list[str]:
 
 def _err(msg: str) -> None:
     _errors.appendleft({"at": int(time.time()), "msg": msg[:300]})
-    print(f"collector: {msg}")
+    events.log("collector.error", f"Collector: {msg}", level="warn")
 
 
 def _ceiling() -> float:
@@ -699,6 +700,9 @@ def _stream(streams: list[str], syms: set, idx: int, gap, gen: int, url: str = S
             continue
         delay = 1
         _st["live"]["connections"] += 1
+        events.log("collector.ws", f"Binance websocket {idx} open ({len(streams)} streams)"
+                   + (" again: the missed minutes are filled from the REST API" if _st["live"]["reconnects"] else ""),
+                   level="info", stream=idx)
         try:
             while alive():
                 m = json.loads(ws.recv())
@@ -870,9 +874,9 @@ def _run(me: int = 0) -> None:
             else:
                 # offline_until: collecting while the cloud is unreachable, until then (the API serves nothing)
                 if lc["offline_until"] and not _st["offline_until"]:
-                    print("Collector: the cloud is not reachable; collecting goes on until "
-                          f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(lc['offline_until']))} UTC (the engine serves "
-                          "nothing until its licence renews)", file=sys.stderr)
+                    events.log("collector.offline", "The cloud is not reachable: the collector goes on until "
+                               f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(lc['offline_until']))} UTC (the engine serves "
+                               "nothing until its licence renews)", level="warn")
                 _st.update(error="", started_at=_st["started_at"] or int(time.time()), offline_until=lc["offline_until"])
                 if _st["state"] in ("off", "waiting", "error"):
                     _st["state"] = "starting"   # the first pass: tables, symbols, streams, then the Vision plan (minutes)

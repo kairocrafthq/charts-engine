@@ -27,6 +27,7 @@ import threading
 import time
 
 from . import config
+from . import events
 
 REQUEST_TIMEOUT = 10.0
 SOCKET = os.environ.get("JSRUN_SOCKET", "").strip()
@@ -78,7 +79,7 @@ def _works(cmd: list[str]) -> bool:
         except Exception:
             _probe[key] = False
         if not _probe[key]:
-            print(f"jsrunner: sandbox layer unavailable, skipping: {cmd[0]}")
+            events.log("sandbox.layer", f"The custom indicator sandbox runs without {cmd[0]} (not available here)", level="warn")
     return _probe[key]
 
 

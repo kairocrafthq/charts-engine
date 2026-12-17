@@ -13,6 +13,7 @@ import threading
 import time
 
 from . import ch, datasources, live
+from . import events
 
 MAX_ROWS = 60000
 # built-in indicators (static/js/indicators.js, `data`) -> the kind they read
@@ -58,7 +59,7 @@ def available(src: datasources.Source) -> set:
             r = src.client.query_compact(f"SELECT toUInt32(min(timestamp)), toUInt32(max(timestamp)) FROM {_t(src, 'liq')}")
             cover = (int(r[0][0]), int(r[0][1])) if r else None
     except ch.CHError as e:
-        print(f"flow tables of {src.prefix}: {e}")
+        events.log("flow.error", f"The order flow tables of {src.prefix} could not be read: {e}", level="warn", source=src.prefix)
     with _lock:
         _have[src.id] = (time.time(), kinds, cover)
     return kinds
@@ -83,7 +84,7 @@ def taker_buy(src: datasources.Source, sym: str, tf: str, rows: list[list]) -> N
             f"AND timestamp < toDateTime({{z:UInt32}}) GROUP BY b",
             {"s": sym, "a": first, "z": last + (32 * 86400 if tf == "1M" else sec)})
     except ch.CHError as e:
-        print(f"taker volume {sym} {tf}: {e}")
+        events.log("flow.error", f"Taker volume of {sym} {tf} failed: {e}", level="warn", keep=False)
         return
     got = {int(r[0]): (float(r[1]), int(r[2]), int(r[3])) for r in res}
     for i, r in enumerate(rows):
@@ -289,7 +290,7 @@ def _tail(kind: str, src, sym: str, after: int) -> list[list]:
             pts = [[int(r["fundingTime"]) // 1000, float(r["fundingRate"]), float(r.get("markPrice") or 0)]
                    for r in live.funding_history(sym, (after + 1) * 1000) if int(r["fundingTime"]) // 1000 > after]
     except (live.LiveError, KeyError, ValueError) as e:
-        print(f"flow tail {kind} {sym}: {e}")
+        events.log("flow.error", f"The latest {kind} of {sym} failed: {e}", level="warn", keep=False)
         return hit[2] if hit else []
     _tails[key] = (time.time(), after, pts)
     if len(_tails) > 2000:

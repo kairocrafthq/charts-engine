@@ -5,6 +5,7 @@ only with a valid licence and only its own account (the users of its engine key)
 
   python3 server.py
 """
+import os
 import hmac
 import json
 import mimetypes
@@ -18,11 +19,11 @@ from urllib.parse import parse_qs, urlparse
 
 from engine import alerts, ch, cloudrpc, config, datasources, flow, licence, live, market, paper, plans, screener, secretbox, tokens, trading
 from engine.collector import core as collector, terms as collector_terms
-from engine import access, health
+from engine import access, events, health
 
 
 MARKET_ROUTES = {"symbols", "timeframes", "bars", "flow", "quotes", "symbol", "listing", "screener", "backtest", "optimize"}
-ADMIN_ROUTES = {"datasources", "ratelimit", "collector", "access"}   # the engine's own data sources, collector, exchange budget
+ADMIN_ROUTES = {"datasources", "ratelimit", "collector", "access", "activity", "diagnostics"}   # the engine's own data sources, collector, exchange budget, its events
 
 
 class HttpError(Exception):
@@ -87,8 +88,18 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ plumbing
     def log_message(self, fmt, *args):
-        if args and isinstance(args[0], str) and "/api/" in args[0]:
-            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+        """API requests as JSON lines (event "http"; the log only, not the page's Activity). The setup page's status
+        polling is left out when it succeeds (every 10 s per open page)."""
+        if not (args and isinstance(args[0], str) and "/api/" in args[0]):
+            return
+        parts = args[0].split(" ")
+        method, path = (parts[0], parts[1].split("?")[0]) if len(parts) > 1 else ("", args[0])
+        status = str(args[1]) if len(args) > 1 else ""
+        if path in ("/api/setup/health", "/api/setup/status", "/api/version") and status.startswith("2"):
+            return
+        level = "error" if status.startswith("5") else "warn" if status in ("401", "403", "429") else "info"
+        events.log("http", f"{method} {path} {status}", level=level, keep=False, method=method, path=path[:200],
+                   status=int(status) if status.isdigit() else status, ip=self.address_string())
 
     def _raw_body(self) -> bytes:
         """The request body, read once (a refused request's body is drained after it: _dispatch)."""
@@ -124,8 +135,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _json(self, obj, status=200):
-        self._send(status, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
+    def _json(self, obj, status=200, extra_headers: dict | None = None):
+        self._send(status, json.dumps(obj, separators=(",", ":")).encode(), "application/json", extra_headers)
 
     def _user(self):
         ip = self._ip()
@@ -202,6 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api(method, url.path[5:].strip("/").split("/"), q)
             elif method == "GET" and url.path.rstrip("/") in ("", "/setup"):
                 self._static("/setup.html")     # the setup page
+            elif method == "GET" and url.path.rstrip("/") == "/guide":
+                self._static("/guide.html")     # the user guide (the page's lights link to its sections)
             elif method == "GET" and (url.path.startswith("/site/") or url.path == "/js/qr.js"):   # qr.js: the access QR code
                 self._static(url.path)
             else:
@@ -403,6 +416,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(access.status())
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
+        if what == "activity" and method == "GET":   # the engine's page: its events, newest first (engine/events.py)
+            return self._json({"events": events.recent(int(q.get("limit") or 300), str(q.get("level") or ""),
+                                                        float(q.get("before") or 0)),
+                               "retention_days": events.RETENTION_DAYS})
+        if what == "diagnostics" and method == "GET":   # one file to send with a support request: no secrets
+            return self._json(diagnostics(), extra_headers={
+                "Content-Disposition": f'attachment; filename="kairocraft-engine-diagnostics-{time.strftime("%Y%m%d-%H%M")}.json"'})
         if what == "ratelimit" and method == "GET":
             return self._json({"usage": live.usage(), "budget": live.WEIGHT_BUDGET})
         if what == "datasources":
@@ -445,10 +465,12 @@ class Handler(BaseHTTPRequestHandler):
                 collector.terms_accepted(fresh=True)
                 return self._json({"terms": rec})
             if method == "POST" and what == "start":
+                events.log("collector.started", "The collector was started")
                 collector.save_settings({"enabled": True})
                 collector.start_loop()
                 return self._json(collector.status())
             if method == "POST" and what == "pause":
+                events.log("collector.paused", "The collector was paused")
                 collector.save_settings({"enabled": False})
                 collector.stop()
                 collector.start_loop()   # the loop stays, idle ("off") until started again
@@ -493,6 +515,23 @@ def version_info() -> dict:
     return {"api": config.API_VERSION, "build": build, "role": "engine", "features": {"market": True, "content": False}}
 
 
+def diagnostics() -> dict:
+    """The engine's state for a support request (Download diagnostics on its page): the version, the health, the
+    settings without passwords and keys, the data sources without their passwords, the environment's names (never
+    its values) and the kept events. Every string goes through events.redact again."""
+    from engine.collector.plugins import runner
+    src = [x.public() for x in datasources.sources(enabled_only=False)]
+    col = collector.status()
+    for k in ("terms_text", "overview", "range_tables"):
+        col.pop(k, None)
+    env = sorted(k for k in os.environ if k.isupper() and not k.startswith(("PATH", "HOME", "HOSTNAME", "LANG", "PYTHON", "GPG")))
+    out = {"generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **version_info(),
+           "health": health.health(), "setup": setup_status(), "collector": col, "plugins": runner.status(),
+           "datasources": src, "environment_set": env, "log_retention_days": events.RETENTION_DAYS,
+           "events": events.recent(2000)}
+    return events.scrub(out)
+
+
 def setup_status() -> dict:
     """The setup page: what the engine needs to serve — the cloud, the pairing, the licence and ClickHouse (market
     data). No account names: the page answers anyone who reaches the engine."""
@@ -518,17 +557,19 @@ def main():
     try:   # stored passwords / keys of an older engine: Fernet with SECRET_KEY, the old key out of the volume
         secretbox.migrate()
     except Exception as e:   # noqa: BLE001
-        print(f"User Engine: could not re-encrypt the stored secrets: {e}", file=sys.stderr)
+        events.log("secrets.error", f"The stored passwords and keys could not be re-encrypted: {e}", level="error")
     try:   # the engine's key out of plain text (an older engine)
         cloudrpc.seal_key()
     except Exception as e:   # noqa: BLE001
-        print(f"User Engine: could not encrypt the engine key: {e}", file=sys.stderr)
+        events.log("secrets.error", f"The engine key could not be encrypted: {e}", level="error")
     datasources.bootstrap_default()   # the data sources, the screener's caches
     screener.warm_up()
     token = config.ensure_setup_token()
-    if not cloudrpc.ready():
-        print("User Engine: not paired yet: it serves nothing until then. Open <this engine's address>/setup?token="
-              f"{token} and enter a pairing code from the app (or set ENGINE_KEY)", file=sys.stderr)
+    if not cloudrpc.engine_key():   # no key at all (ready() also needs the licence, which loads below)
+        events.log("engine.unpaired", "Not paired yet: the engine serves nothing until then. Open the setup link the installer "
+                   "printed (this engine's address + /setup with its setup token: SETUP_TOKEN in .env, or the file "
+                   "setup-token in the engine's data) and enter a pairing code from the app.", level="warn")
+    del token
     # the loops read the users' definitions from the cloud and write their results back (engine/cloudrpc.py)
     alerts.start_engine()
     paper.start_engine()
@@ -536,9 +577,12 @@ def main():
     licence.start_loop()     # the licence: from the last run, renewed every hour
     collector.start_loop()   # the market data collector (idle until started and its terms accepted)
     access.start()           # access from other devices: the tunnel set on its page, if any
+    events.prune()
+    events.start_pruner()   # the kept events: LOG_RETENTION_DAYS (default 14)
     srv = ThreadingHTTPServer((config.HOST, config.PORT), Handler)
     srv.daemon_threads = True
-    print(f"User Engine: http://{config.HOST}:{config.PORT}", file=sys.stderr)
+    events.log("engine.started", f"User Engine {version_info()['build']} started", build=version_info()["build"],
+               port=config.PORT, log_retention_days=events.RETENTION_DAYS)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

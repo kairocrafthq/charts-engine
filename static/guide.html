@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>User Engine guide · Kairocraft Charts</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 12l4-5 3 3 6-8' stroke='%232962ff' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="site/site.css">
+</head>
+<body class="guide">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top"><div class="shell top-in">
+<a class="brand" href="setup"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17l6-7 4 4 9-11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>User Engine</span></a>
+<nav class="nav"><a href="setup">Engine status</a></nav>
+</div></header>
+
+<div class="shell layout">
+<nav class="side" aria-label="Guide">
+<a href="#what">What it is</a>
+<a href="#install">Install</a>
+<a href="#pair">Pair</a>
+<a href="#collect">Collect history</a>
+<a href="#devices">Other devices</a>
+<a href="#update">Update</a>
+<a href="#backup">Back up, move</a>
+<a href="#logs">Logs</a>
+<a href="#fix">Fix a problem</a>
+<a href="#remove">Uninstall</a>
+</nav>
+
+<main id="main" class="prose">
+<h1>The User Engine, Step by Step</h1>
+<p class="lead">Everything you do with the engine, in the order you meet it. Each step says where to click or what to
+type; the <a href="https://github.com/kairocrafthq/charts-engine#readme">README</a> has every detail and option.</p>
+
+<section id="what">
+<h2>What It Is</h2>
+<p>The User Engine is the part of Kairocraft Charts that runs on your own computer (Premium). The app in your
+browser stays the same; with the engine it also gets stored market history, the screener, full backtests and the
+optimizer, and alerts and paper strategies that keep running 24/7 when your browser is closed. Your exchange keys
+never reach it: they stay in your browser.</p>
+<p>It is a few Docker containers: the engine, its backtester, a sandbox for custom indicators (no network) and a
+ClickHouse database for the history. They start with your computer while Docker runs.</p>
+</section>
+
+<section id="install">
+<h2>Install</h2>
+<p>You need Docker (Docker Desktop on Windows and macOS), 2 CPU cores, 4 GB of memory, and disk for the history:
+about 1 GB per year of 1-minute bars for 50 symbols.</p>
+<ol class="steps">
+<li><strong>Windows:</strong> install WSL (<code>wsl --install</code> in PowerShell as administrator, then restart) and
+Docker Desktop with <em>Use WSL 2</em>; open <em>Ubuntu</em> from the Start menu for the next step.
+<strong>macOS:</strong> install Docker Desktop and wait until it says it is running; open Terminal.
+<strong>Linux:</strong> install Docker Engine and add your user to the <code>docker</code> group.</li>
+<li>Download the installer and run it:
+<pre><code>curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/latest/download/install.sh
+sh install.sh</code></pre>
+It checks what it downloads, writes its settings to <code>~/kairocraft-engine/.env</code> (passwords made for you)
+and ends with a <strong>setup link</strong>.</li>
+<li>Will you open the app on another device of your network (a laptop, a phone)? The installer asks; answer
+<code>y</code> for HTTPS on your network (<a href="#devices">Other devices</a>).</li>
+</ol>
+<p class="note">Keep <code>.env</code>: its <code>SECRET_KEY</code> unlocks the passwords and API keys you enter in the engine.
+Without it they cannot be read, also not by us.</p>
+</section>
+
+<section id="pair">
+<h2>Pair It with Your Account</h2>
+<ol class="steps">
+<li>Open the setup link the installer printed (it ends in <code>?token=…</code>).</li>
+<li>In the app: user menu → <em>User Engine…</em> → <em>Pairing code</em>.</li>
+<li>Enter the code on the setup page within 15 minutes. The engine gets its licence and the page turns green.</li>
+<li>In the app's <em>User Engine…</em> dialog, set the engine's address (<code>http://localhost:8090</code> on this
+computer).</li>
+</ol>
+<p class="note">Lost the setup link? <code>grep SETUP_TOKEN ~/kairocraft-engine/.env</code> shows its token.</p>
+</section>
+
+<section id="collect">
+<h2>Collect Market History</h2>
+<p>The screener, backtests and alerts on history need stored bars. The collector fills the engine's ClickHouse with
+them: first the exchange's daily files, then its live stream.</p>
+<ol class="steps">
+<li>On the <a href="setup">engine's page</a>: <em>Settings</em> → <em>Sign in with your account</em>.</li>
+<li><em>Market Data Collector</em>: read and accept its terms, pick the markets and symbols, then <em>Start</em>.</li>
+<li>The first pass takes from minutes to hours (the page shows its progress); the status line <em>Binance
+(collector)</em> turns green when its websocket is open.</li>
+</ol>
+<p>Other exchanges (Bybit, OKX, Hyperliquid, …) and your own ClickHouse servers are added on the same page.</p>
+</section>
+
+<section id="devices">
+<h2>Use It from Other Devices</h2>
+<p>On the engine's own computer nothing is needed. To open the app with the engine from another device of your
+network:</p>
+<ol class="steps">
+<li>Turn on HTTPS on your network: <code>ENGINE_LAN_IP=192.168.1.50 sh install.sh</code> with this computer's address
+(it keeps your settings). Give this computer a fixed address in your router.</li>
+<li>Install the engine's root certificate on each device: the <a href="setup#devices">engine's page</a> has the
+file, its fingerprint and the steps for Windows, macOS, Linux, Firefox, iPhone and Android.</li>
+<li>Reload the app's page on that device, then enter <code>https://192.168.1.50:8443</code> in <em>User Engine…</em>.</li>
+</ol>
+<p>Away from home: <em>Settings → Access from Other Devices</em> (Tailscale or a Cloudflare Tunnel).</p>
+</section>
+
+<section id="update">
+<h2>Update</h2>
+<p>When a newer release is out, the engine's page and the app (user menu → <em>User Engine…</em>) say so, with these
+steps:</p>
+<pre><code>curl -fsSLO https://github.com/kairocrafthq/charts-engine/releases/latest/download/install.sh
+sh install.sh</code></pre>
+<p>Run it in any folder: it finds the installed engine and keeps its <code>.env</code>, the pairing and the data.</p>
+</section>
+
+<section id="backup">
+<h2>Back Up and Move</h2>
+<p>What to keep: the folder <code>~/kairocraft-engine</code> (above all <code>.env</code>) and the engine's settings
+volume. The market history can be large; the collector can fill it again instead.</p>
+<pre><code>cd ~/kairocraft-engine
+docker compose stop
+docker run --rm -v kairocraft-engine_enginedata:/data -v "$PWD":/backup alpine tar czf /backup/enginedata.tgz -C /data .
+docker compose start</code></pre>
+<p><strong>Moving to another computer:</strong> install the engine there and pair it with a new code; revoke the old
+one in the app (user menu → <em>User Engine…</em>). Collect the history again, or copy the
+<code>kairocraft-engine_chdata</code> volume the same way while both engines are stopped.</p>
+</section>
+
+<section id="logs">
+<h2>Logs and Diagnostics</h2>
+<ul>
+<li><strong>Activity</strong> (the engine's page, signed in): what the engine did, in sentences: pairing, licence
+renewals, the collector, websocket drops and reconnects, alerts that fired, errors. Kept for 14 days
+(<code>LOG_RETENTION_DAYS</code> in <code>.env</code>, 1 to 365).</li>
+<li><strong>Download diagnostics</strong> (next to Activity): one file with the version, the status, the settings and
+the recent events, passwords and keys removed. Look through it, then send it with a support request.</li>
+<li><strong>Docker's logs</strong>: <code>docker compose logs -f engine</code> in <code>~/kairocraft-engine</code>, one JSON
+line per event. Docker keeps at most 3 files of 10 MB per container (<code>LOG_MAX_SIZE</code>,
+<code>LOG_MAX_FILES</code>).</li>
+</ul>
+<p>After changing these settings in <code>.env</code>: <code>docker compose up -d</code>.</p>
+</section>
+
+<section id="fix">
+<h2>Fix a Problem</h2>
+<p>Each amber or red light on the engine's page links here.</p>
+
+<h3 id="fix-unreachable">The app says the engine is not reachable</h3>
+<ul>
+<li>Is Docker running? On Windows and macOS: Docker Desktop. Then <code>docker compose ps</code> in
+<code>~/kairocraft-engine</code> lists the containers; <code>docker compose up -d</code> starts them.</li>
+<li>Is the address right? <code>http://localhost:8090</code> on the engine's computer; on another device the
+<code>https://</code> address of <a href="#devices">Other devices</a>.</li>
+<li>On another device: is the root certificate installed? Installed it already? <strong>Reload the app's page</strong>:
+browsers (Firefox especially) remember a failed connection.</li>
+</ul>
+
+<h3 id="fix-cloud">Cloud link: not paired or not answering</h3>
+<ul>
+<li><em>Not paired:</em> <a href="#pair">pair it</a>.</li>
+<li><em>The cloud does not answer:</em> check this computer's internet connection. The engine keeps working on its
+licence (valid for a day) and renews it when the cloud answers again.</li>
+<li><em>The cloud refused this engine's key:</em> it was revoked in the app; pair it again with a new code.</li>
+</ul>
+
+<h3 id="fix-licence">Licence: none, or about to expire</h3>
+<p>The licence renews every hour while the engine reaches the cloud and your plan includes the engine (Premium or its
+trial). Without a valid licence the engine serves nothing. Check the cloud link above, then your plan in the app
+(user menu → <em>Subscription…</em>).</p>
+
+<h3 id="fix-version">Version: a newer release is available</h3>
+<p><a href="#update">Update</a> when it suits you; the page shows what changed.</p>
+
+<h3 id="fix-clickhouse">ClickHouse is not reachable</h3>
+<pre><code>cd ~/kairocraft-engine
+docker compose ps clickhouse
+docker compose logs --tail 50 clickhouse
+docker compose up -d clickhouse</code></pre>
+<p>A full disk stops it: free space, then start it again. With your own ClickHouse (<code>CH_URL</code>), check that
+server.</p>
+
+<h3 id="fix-backtester">Backtester or custom indicator sandbox not running</h3>
+<pre><code>cd ~/kairocraft-engine
+docker compose up -d
+docker compose logs --tail 50 backtester jsworker</code></pre>
+<p>A computer short of memory stops them first: the engine needs about 4 GB.</p>
+
+<h3 id="fix-alerts">Alerts: checked a while ago, or with an error</h3>
+<p>Alerts are checked every 20 seconds. A late check usually follows a ClickHouse or cloud problem above. The error on
+the light (and in Activity) names the alert's symbol; an alert on a symbol the history does not have needs the
+collector to include it.</p>
+
+<h3 id="fix-collector">Collector: off, or with an error</h3>
+<ul>
+<li><em>Off:</em> start it on the engine's page (<a href="#collect">Collect history</a>).</li>
+<li><em>Paused by the exchange's rate limit:</em> it waits and goes on by itself. The engine shares your network's
+limit with your browser: very large symbol lists make it wait more often.</li>
+<li>Other errors: the light and Activity say which file or symbol; it is tried again by itself. A symbol the exchange
+no longer lists can be removed from the list.</li>
+</ul>
+
+<h3 id="fix-websocket">A websocket is not connected or silent</h3>
+<p>The live stream of an exchange reconnects by itself, waiting longer after each try (up to a minute); the minutes it
+missed are filled from the exchange's API. If it stays amber for long: check the internet connection, then whether
+the exchange is reachable from your country or network (some block certain regions or VPNs).</p>
+</section>
+
+<section id="remove">
+<h2>Uninstall</h2>
+<pre><code>cd ~/kairocraft-engine
+docker compose down -v</code></pre>
+<p>This deletes the engine's containers and its data. Then delete the folder <code>~/kairocraft-engine</code>, revoke
+the engine in the app (user menu → <em>User Engine…</em>), and remove the root certificate from your devices if you
+installed it.</p>
+</section>
+</main>
+</div>
+</body>
+</html>

@@ -28,8 +28,14 @@ def _span(sec: float) -> str:
     return f"{m} min" if m < 120 else f"{m // 60} h"
 
 
+HELP = {"cloud": "fix-cloud", "licence": "fix-licence", "version": "fix-version", "clickhouse": "fix-clickhouse",
+        "backtester": "fix-backtester", "jsworker": "fix-backtester", "alerts": "fix-alerts"}
+
+
 def _item(id_, name, state, text, group="engine"):
-    return {"id": id_, "name": name, "state": state, "text": text, "group": group}
+    """help: the user guide's section for it (guide.html#…), shown when the light is amber or red."""
+    help_ = HELP.get(id_) or ("fix-websocket" if "websocket" in text.lower() and state == "warn" else "fix-collector" if group == "data" else "")
+    return {"id": id_, "name": name, "state": state, "text": text, "group": group, "help": help_}
 
 
 def _short(e) -> str:

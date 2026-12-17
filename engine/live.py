@@ -14,6 +14,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import events
+
 PROVIDERS = {
     "binance-futures": {"name": "Binance USDT-M Futures", "rest": "https://fapi.binance.com/fapi/v1",
                         "max_limit": 1500, "weight_limit": 2400},
@@ -208,7 +210,7 @@ def symbols(provider: str) -> list[str]:
         assets = {s["symbol"]: (s.get("baseAsset", ""), s.get("quoteAsset", ""), s.get("contractType", "")) for s in rows}
         cats = {s["symbol"]: category_of(s) for s in rows}
     except LiveError as e:
-        print(f"exchangeInfo {provider}: {e}")
+        events.log("exchange.error", f"{provider}: the symbol list could not be loaded: {e}", level="warn", provider=provider)
         syms, assets, cats = (c[1], c[2], c[3]) if c else ([], {}, {})
     with _sym_lock:
         _sym_cache[provider] = (time.time(), syms, assets, cats)
@@ -286,7 +288,7 @@ def tickers(provider: str) -> dict:
                              # COIN-M has no quote volume: its coin volume × the last price (USD)
                              "qvol": float(r["quoteVolume"]) if "quoteVolume" in r else float(r.get("baseVolume") or 0) * float(r["lastPrice"])} for r in rows}
     except LiveError as e:
-        print(f"ticker {provider}: {e}")
+        events.log("exchange.error", f"{provider}: the tickers could not be loaded: {e}", level="warn", keep=False, provider=provider)
         out = c[1] if c else {}
     with _tick_lock:
         _tick_cache[provider] = (time.time(), out)

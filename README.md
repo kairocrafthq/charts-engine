@@ -136,13 +136,15 @@ every 10 seconds: the cloud link, the pairing and the licence, the version (up t
 steps), ClickHouse, the backtester, the custom indicator sandbox, the alert checks, and each market data source (the
 collector's Binance and the other exchanges: whether their websocket is open and when its last message came; your own
 ClickHouse servers). *Use It from Other Devices* shows the address and the root certificate's steps for each device
-when HTTPS on your network is on (below); *Settings* (signed in) holds the collector and the data sources.
+when HTTPS on your network is on (below); *Settings* (signed in) holds the collector, the data sources and the
+*Activity*. Every amber or red light links to its section of the **guide** (`/guide` on the engine: install, pair,
+collect, other devices, update, back up, logs, fix a problem, uninstall, in plain words).
 
 | | Command (in the terminal, in `~/kairocraft-engine`; on Windows in Ubuntu) |
 |---|---|
 | Update | download the newer release's `install.sh` and run it, in any folder (it finds the installed engine's folder, also one chosen with `ENGINE_DIR`, and keeps its `.env`, the pairing and the data; it stops if the data is there without its `.env`); the images are pinned by digest, so `docker compose pull` alone does not change them. When there is one, the engine's setup page and the app (user menu → *User Engine…*) show it with these steps |
 | Stop / start | `docker compose stop` / `docker compose start` |
-| Logs | `docker compose logs -f engine` |
+| Logs | the engine's page → *Settings* → *Activity* (what it did, in sentences; *Download diagnostics* for a support request, passwords and keys removed); in the terminal `docker compose logs -f engine` (one JSON line per event) |
 | Remove | `docker compose down -v` (deletes the data too), delete the folder, revoke the engine in the app |
 
 The installer is [`deploy/install.sh`](deploy/install.sh) in this repository (the release's copy has the release's
@@ -254,6 +256,9 @@ address you give it in the app.
 | `ENGINE_BIND`, `ENGINE_PORT` | `127.0.0.1`, `8090` | where it listens (Compose) |
 | `ENGINE_LAN_IP`, `ENGINE_LAN_PORT` | –, `8443` | HTTPS on your local network (profile `lan-https`): the engine at `https://<ENGINE_LAN_IP>:<ENGINE_LAN_PORT>` ("An engine on another computer of your network") |
 | `ENGINE_DATA_DIR` | `/data` | its own state: the key, the licence, data sources, collector and access settings |
+| `LOG_RETENTION_DAYS` | `14` | how long the engine keeps its events (the page's *Activity*, `ENGINE_DATA_DIR/activity.jsonl`; 1 .. 365); also capped at 5 MB |
+| `LOG_MAX_SIZE`, `LOG_MAX_FILES` | `10m`, `3` | Docker's log files per container, rotated (Compose) |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
 | `SECRET_KEY` / `SECRET_KEY_FILE` | – (the installer makes one in `.env`) | encrypts the data sources' passwords and the API keys / tunnel tokens you enter (Fernet); not in the data volume. `SECRET_KEY_FILE`: a file with it, e.g. a Docker secret |
 
 ## How it works

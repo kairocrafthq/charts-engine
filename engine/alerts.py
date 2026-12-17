@@ -33,6 +33,7 @@ import time
 import traceback
 
 from . import flow, jsrunner, market, screener, store
+from . import events
 from .cloudrpc import account_fn, ready, user_fn
 
 POLL_SECONDS = 20
@@ -463,7 +464,7 @@ def _bar_index(symbol: str, tf: str, since: int) -> BarIndex | None:
     try:
         recent = [int(r[0]) for r in market.recent_bars(symbol, tf, INDEX_RECENT_BARS)]
     except Exception as e:
-        print(f"alert bar index {symbol} {tf}: {e}")
+        events.log("alerts.error", f"Alerts: the bars of {symbol} {tf} could not be indexed: {e}", level="warn", symbol=symbol, tf=tf)
         return None
     if not recent:
         return None
@@ -477,7 +478,7 @@ def _bar_index(symbol: str, tf: str, since: int) -> BarIndex | None:
         try:
             hist = [int(r[0]) for r in market.bars(symbol, tf, first, want)]
         except Exception as e:
-            print(f"alert history {symbol} {tf}: {e}")
+            events.log("alerts.error", f"Alerts: the history of {symbol} {tf} could not be read: {e}", level="warn", symbol=symbol, tf=tf)
             hist = []
         c = (time.time(), since, hist)
         _hist_times[key] = c
@@ -511,7 +512,7 @@ def run_once() -> int:
         try:
             raw = market.recent_bars(symbol, tf, limit)
         except Exception as e:
-            print(f"alert bars {symbol} {tf}: {e}")
+            events.log("alerts.error", f"Alerts: the bars of {symbol} {tf} could not be read: {e}", level="warn", symbol=symbol, tf=tf)
             continue
         if not raw:
             continue
@@ -559,6 +560,9 @@ def run_once() -> int:
 def _finish(a: dict, fired: list, new_last: int, deactivate: bool, msg: str, symbol: str, payload: dict) -> int:
     """Record a pass of one alert (on the cloud when this is a User Engine)."""
     a = {k: v for k, v in a.items() if k != "_why"}
+    if fired:
+        events.log("alerts.fired", f"Alert fired: {symbol} {a.get('tf') or ''}".rstrip()
+                   + (f" ({len(fired)} times)" if len(fired) > 1 else ""), alert=a.get("id"), symbol=symbol)
     return record_pass(a["user_id"], a, [list(x) for x in fired], new_last, deactivate, msg, symbol, payload)
 
 
@@ -604,7 +608,7 @@ def _run_screener_alerts(lst: list[dict]) -> int:
         try:
             res = screener.run(a["user_id"], spec, timeout=60)
         except Exception as e:
-            print(f"screener alert {a['id']}: {e}", file=sys.stderr)
+            events.log("alerts.error", f"A screener alert could not be checked: {e}", level="error", alert=a["id"])
             continue
         t = res.get("time")
         if not t or t <= a["last_bar"]:
@@ -661,7 +665,7 @@ def _run_strategy_alerts(lst: list[dict]) -> int:
                                          "state": {k: [v.get("resume"), v.get("last")] for k, v in state.items() if v.get("resume")},
                                          "start": sp["started"], "size": stg["spec"].get("size") or 1000}, timeout=120)["symbols"]
         except Exception as e:
-            print(f"strategy alert {a['id']}: {e}", file=sys.stderr)
+            events.log("alerts.error", f"A strategy alert could not be checked: {e}", level="error", alert=a["id"])
             continue
         events, new_state, changed, last = [], {}, False, a["last_bar"]
         want = set(sp.get("events") or [])
@@ -743,7 +747,7 @@ def _run_watchlist_alerts(lst: list[dict]) -> int:
             try:
                 raw = market.recent_bars(sym, tf, max(10, min(1500, need + WARMUP_BARS)))
             except Exception as e:   # noqa: BLE001
-                print(f"watchlist alert {a['id']} {sym}: {e}", file=sys.stderr)
+                events.log("alerts.error", f"A watchlist alert could not check {sym}: {e}", level="error", alert=a["id"], symbol=sym)
                 continue
             if not raw:
                 continue
@@ -789,7 +793,7 @@ def start_engine() -> None:
                 run_once()
                 LAST.update(error="")
             except Exception as e:  # keep the engine alive on transient DB errors
-                print(f"alert engine error: {e}", file=sys.stderr)
+                events.log("alerts.error", f"The alert check failed (tried again in {POLL_SECONDS} s): {e}", level="error")
                 LAST.update(error=str(e)[:200])
             LAST.update(at=time.time(), ms=int((time.time() - t) * 1000))
             time.sleep(POLL_SECONDS)

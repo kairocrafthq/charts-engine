@@ -16,8 +16,17 @@
 #   cloudflared  reach it through a Cloudflare Tunnel (CF_TUNNEL_TOKEN; the public name is set in Cloudflare)
 name: kairocraft-engine
 
+# Docker's log files, rotated: at most 3 files of 10 MB per service (LOG_MAX_SIZE / LOG_MAX_FILES in .env). The
+# engine's page keeps its own events for LOG_RETENTION_DAYS (14 by default; engine/events.py).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: "${LOG_MAX_FILES:-3}"
+
 services:
   engine:
+    logging: *logging
     image: ${IMAGE_PREFIX:-ghcr.io/kairocrafthq/charts}-engine:${VERSION:-latest}
     environment:
       HOST: 0.0.0.0
@@ -46,6 +55,8 @@ services:
       ENGINE_LAN_IP: ${ENGINE_LAN_IP:-}
       ENGINE_LAN_PORT: ${ENGINE_LAN_PORT:-8443}
       ENGINE_PROFILES: ${COMPOSE_PROFILES:-}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-14}   # the events on the engine's page (Activity)
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "${ENGINE_BIND:-127.0.0.1}:${ENGINE_PORT:-8090}:8080"
     volumes:
@@ -62,6 +73,7 @@ services:
 
   # user scripts (ChartScript) run here: no network, read-only, unprivileged
   jsworker:
+    logging: *logging
     image: ${IMAGE_PREFIX:-ghcr.io/kairocrafthq/charts}-jsworker:${VERSION:-latest}
     network_mode: none
     read_only: true
@@ -76,6 +88,7 @@ services:
 
   # the screener, backtests and paper strategies (reached only by the engine)
   backtester:
+    logging: *logging
     image: ${IMAGE_PREFIX:-ghcr.io/kairocrafthq/charts}-backtester:${VERSION:-latest}
     read_only: true
     tmpfs:
@@ -89,6 +102,7 @@ services:
     restart: unless-stopped
 
   clickhouse:
+    logging: *logging
     profiles: ["clickhouse"]
     image: clickhouse/clickhouse-server:25.8.33.6@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77
     environment:
@@ -107,6 +121,7 @@ services:
     restart: unless-stopped
 
   caddy:
+    logging: *logging
     profiles: ["caddy"]
     image: caddy:2.11.8@sha256:4fcafa98afd1c2e642e353e3c5cf9ddbe892fcee14bc990e7ba2c5b78e51f9cf
     environment:
@@ -127,6 +142,7 @@ services:
   # engine itself stays on 127.0.0.1. ENGINE_LAN_IP is checked when it starts (not here: a required variable would
   # stop every installation, also those without this profile).
   caddy-lan:
+    logging: *logging
     profiles: ["lan-https"]
     image: caddy:2.11.8@sha256:4fcafa98afd1c2e642e353e3c5cf9ddbe892fcee14bc990e7ba2c5b78e51f9cf
     entrypoint:
@@ -150,6 +166,7 @@ services:
     restart: unless-stopped
 
   tailscale:
+    logging: *logging
     profiles: ["tailscale"]
     image: tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c
     hostname: ${TS_HOSTNAME:-kairocraft-engine}
@@ -165,6 +182,7 @@ services:
     restart: unless-stopped
 
   cloudflared:
+    logging: *logging
     profiles: ["cloudflared"]
     image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
     command: tunnel --no-autoupdate run

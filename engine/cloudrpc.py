@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 
 from . import config
+from . import events
 
 REGISTRY: dict[str, str] = {}       # "module.name" -> "user" | "account": the cloud functions this engine calls
 ERRORS: dict[str, type] = {}        # application errors passed from the cloud to the engine (e.g. TradeError)
@@ -125,8 +126,8 @@ def _call_cloud(name: str, args: list, kwargs: dict, key: str | None = None):
             _refused[key] = max(_refused.get(key, 0), time.time() + 30)
         elif _refused.get(key, 0) < time.time():
             _refused[key] = time.time() + REFUSED_PAUSE
-            print(f"User Engine: the cloud refused this engine's key ({msg}); pair it again (user menu → User "
-                  f"Engine…). Alerts and paper trading pause.", file=sys.stderr)
+            events.log("cloud.refused", f"The cloud refused this engine's key ({msg}): pair it again (in the app: user menu → "
+                       "User Engine…). Alerts and paper trading pause.", level="error")
         err = RPCError(f"cloud {name}: {e.code} {msg}")
         err.refused = refused
         raise err from None
@@ -233,6 +234,7 @@ def _keep(key: str, users: list[str]) -> list[str]:
     _remember(key, users)
     _refused.pop(key, None)
     _status.update(at=time.time(), key=key, value={"paired": True, "users": users, "env": False})
+    events.log("engine.paired", "Paired with your account: the licence comes next")
     from . import licence
     licence.renew_now("paired")
     return users

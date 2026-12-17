@@ -25,6 +25,7 @@ import time
 import traceback
 
 from . import market
+from . import events
 from .cloudrpc import RPCError, account_fn, passthrough, ready, user_fn
 
 POLL_SECONDS = 3
@@ -144,7 +145,7 @@ def run_once() -> None:
             check_user(uid, {s: bars_cache[s] for s in symbols}, {s: _checked.get(s, 0) for s in symbols})
         except RPCError as e:
             failed.update(symbols)
-            print(f"paper orders {uid}: {e}", file=sys.stderr)
+            events.log("trading.error", f"Paper orders of an account could not be checked: {e}", level="error")
         except Exception:
             failed.update(symbols)
             traceback.print_exc(file=sys.stderr)
@@ -160,10 +161,10 @@ def start_engine() -> None:
             try:
                 run_once()
             except RPCError as e:
-                print(f"paper orders: {e}", file=sys.stderr)
+                events.log("trading.error", f"The paper orders' check failed: {e}", level="error")
             except Exception as e:
                 if getattr(e, "refusal", None) is not None or type(e).__name__ == "LicenceError":
-                    print(f"paper orders: {e}", file=sys.stderr)   # the cloud's refusal: one line, no traceback
+                    events.log("trading.error", f"The paper orders' check failed: {e}", level="error")   # the cloud's refusal: one line, no traceback
                 else:
                     traceback.print_exc(file=sys.stderr)
             time.sleep(POLL_SECONDS)

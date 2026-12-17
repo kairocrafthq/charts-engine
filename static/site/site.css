@@ -252,3 +252,32 @@ input[type=checkbox], input[type=radio] { width: auto; padding: 0; accent-color:
   .top-state { display: none; }
 }
 @media (max-width: 640px) { .shell { padding: 0 18px; } }
+
+/* a light's way out: the guide's section (setup.js fixLink) */
+.fix { display: inline-block; margin-top: 4px; font-weight: 600; }
+
+/* Activity (site/activity.js): the engine's events, newest first */
+.activity-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.activity-head .seg { margin: 0; }
+.activity { max-height: 560px; overflow-y: auto; margin-top: 8px; padding-right: 6px; }
+.activity > li { padding: 10px 0; }
+.activity-msg { color: var(--text); overflow-wrap: anywhere; }
+.activity > li.bad .activity-msg { color: var(--error-text); }
+.activity > li.warn .activity-msg { color: #f5c46b; }
+.activity-ev { font-size: 0.75rem; color: var(--muted); background: transparent; padding: 0; }
+.activity-foot { margin-top: 8px; }
+
+/* the guide (guide.html): long-form text in the page's frame */
+.prose { max-width: 74ch; }
+.prose h1 { font-size: clamp(2.6rem, 5vw, 4.2rem); font-stretch: 66%; font-weight: 800; line-height: 0.95; max-width: none; }
+.prose section { margin-top: 64px; scroll-margin-top: 88px; }
+.prose h2 { font-size: clamp(1.7rem, 2.6vw, 2.3rem); }
+.prose h3 { margin-top: 36px; scroll-margin-top: 88px; }
+.prose ul { padding-left: 1.2em; }
+.prose li { margin: 0.45em 0; }
+.prose pre { margin: 12px 0 16px; padding: 12px 14px; background: rgba(0, 0, 0, .35); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+.prose pre code { background: none; padding: 0; font-size: 0.86rem; overflow-wrap: normal; white-space: pre; }
+.prose .note { color: var(--muted); border-left: 3px solid var(--line-2); padding-left: 14px; }
+.prose :target { scroll-margin-top: 88px; }
+.prose h3:target { color: var(--accent-text); }
+.nav a + .btn { margin-left: 4px; }

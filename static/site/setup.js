@@ -1,6 +1,7 @@
 import { datasourceEditor, toast } from './datasources.js';
 import { collectorPanel } from './collector.js';
 import { accessPanel } from './access.js';
+import { activityPanel } from './activity.js';
 // the engine's API next to this script: works behind a path prefix too (e.g. <app origin>/my-engine/)
 const API = new URL('../api/', import.meta.url).href;
 // The User Engine's setup page: its checks, pairing with a one-time code from the app, and its settings (the data
@@ -13,10 +14,15 @@ const h = (tag, { dataset, ...props } = {}, ...kids) => {
   e.append(...kids.filter(k => k != null));
   return e;
 };
+// the user guide's section for a light that is amber or red (guide.html)
+const FIX = { cloud: 'fix-cloud', paired: 'pair', licence: 'fix-licence', clickhouse: 'fix-clickhouse', sources: 'collect', secrets: 'install' };
+const fixLink = (anchor) => h('a', { className: 'fix small', href: `guide#${anchor}`, textContent: 'How to fix' });
 const set = (check, ok, text) => {
   const li = document.querySelector(`[data-check=${check}]`);
   li.classList.toggle('ok', ok === true); li.classList.toggle('bad', ok === false);
   li.querySelector('.muted').textContent = text;
+  li.querySelector('.fix')?.remove();
+  if (ok === false && FIX[check]) li.querySelector('div').append(fixLink(FIX[check]));
 };
 
 async function load() {
@@ -47,7 +53,8 @@ async function load() {
 // ---- the live status (GET setup/health, every 10 s while the tab is visible): services and market data
 let health = null;
 const row = (it) => h('li', { className: ['ok', 'warn', 'off'].includes(it.state) ? it.state : 'bad', dataset: { item: it.id } },
-  h('span', { className: 'lamp' }), h('div', {}, h('strong', { textContent: it.name }), h('div', { className: 'muted small', textContent: it.text })));
+  h('span', { className: 'lamp' }), h('div', {}, h('strong', { textContent: it.name }), h('div', { className: 'muted small', textContent: it.text }),
+    ['warn', 'bad'].includes(it.state) && it.help ? fixLink(it.help) : null));
 async function loadHealth() {
   try { health = await (await fetch(API + 'setup/health')).json(); } catch { health = null; }
   const items = health?.items || [];
@@ -178,7 +185,7 @@ function token() {
 // open tab never keeps asking with a token the engine refuses (that locks this address out: 429)
 function signOut(why = '') {
   sessionStorage.removeItem(TOKEN_KEY);
-  for (const id of ['#ds', '#collector', '#access']) { $(id)._panel = null; $(id).replaceChildren(); }
+  for (const id of ['#ds', '#collector', '#access', '#activity']) { $(id)._panel = null; $(id).replaceChildren(); }
   shown = false;
   $('[data-testid=setup-signed-out-why]').textContent = why;
   settings();
@@ -215,6 +222,16 @@ const colApi = {
   rangeCancel: () => call('POST', 'admin/collector/range/cancel', {}),
 };
 const accApi = { status: () => call('GET', 'admin/access'), save: (s) => call('PUT', 'admin/access', s) };
+const actApi = {
+  activity: ({ level = '', limit = 100, before = 0 } = {}) => call('GET', `admin/activity?level=${level}&limit=${limit}&before=${before}`),
+  diagnostics: async () => {
+    const t = token();
+    if (!t) { signOut('Your sign-in on this page ended (it lasts 15 minutes): sign in again.'); throw new Error('Signed out'); }
+    const r = await fetch(API + 'admin/diagnostics', { headers: { Authorization: 'Bearer ' + t } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `Error ${r.status}`);
+    return r.blob();
+  },
+};
 let shown = false;
 function settings() {
   const ready = !!(status && status.paired && status.licence?.ok && status.engine_id);
@@ -230,7 +247,7 @@ function settings() {
   $('[data-testid=setup-signed-in]').textContent = `Signed in as ${c.dn || c.name}, until ${new Date(c.exp * 1000).toLocaleTimeString()}`;
   if (!shown) {
     shown = true;
-    datasourceEditor($('#ds'), dsApi); collectorPanel($('#collector'), colApi); accessPanel($('#access'), accApi);
+    datasourceEditor($('#ds'), dsApi); collectorPanel($('#collector'), colApi); accessPanel($('#access'), accApi); activityPanel($('#activity'), actApi);
     // the data sources are optional: folded unless this browser left them open
     const fold = $('#ds-panel');
     fold.open = localStorage.getItem('engine.ds-open') === '1';

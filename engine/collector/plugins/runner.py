@@ -10,6 +10,7 @@ import traceback
 from datetime import datetime, timezone
 
 from .. import core, schema
+from ... import events
 from . import PLUGINS
 from .base import PluginError
 
@@ -168,6 +169,10 @@ def _live(pid: str, cfg: dict, syms: list[str], stop) -> None:
             ws(last=time.time())
 
     def alive():   # the plugin asks between messages: the socket is open
+        with _lock:
+            was = (_st.get(pid, {}).get("ws") or {}).get("state")
+        if was != "open":
+            events.log("collector.ws", f"{P.name} websocket open ({len(syms)} symbols)", plugin=pid)
         ws(state="open", seen=time.time())
         return not stop.is_set()
     while not stop.is_set():
@@ -177,6 +182,7 @@ def _live(pid: str, cfg: dict, syms: list[str], stop) -> None:
             delay = 1
         except PluginError as e:
             _status(pid, error=f"live: {e}")
+            events.log("collector.ws", f"{P.name} websocket closed: {e}; reconnecting in {min(60, delay)} s", level="warn", plugin=pid)
         with _lock:
             w = _st.get(pid, {}).get("ws")
             if w:

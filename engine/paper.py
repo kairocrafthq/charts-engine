@@ -24,6 +24,7 @@ import time
 import traceback
 
 from . import datasources, screener, trading
+from . import events
 from .cloudrpc import account_fn, ready, user_fn
 
 POLL_SECONDS = 15
@@ -184,7 +185,7 @@ def run_once() -> None:
         try:
             step(p, p["user_id"])
         except screener.BTError as e:
-            print(f"paper {p['id']}: {e}", file=sys.stderr)
+            events.log("paper.error", f"A paper strategy could not step: {e}", level="error", strategy=p["id"])
         except Exception:
             traceback.print_exc()
 
@@ -196,6 +197,6 @@ def start_engine() -> None:
             try:
                 run_once()
             except Exception as e:
-                print(f"paper engine error: {e}", file=sys.stderr)
+                events.log("paper.error", f"The paper strategies' pass failed: {e}", level="error")
             time.sleep(POLL_SECONDS)
     threading.Thread(target=loop, name="paper-engine", daemon=True).start()
