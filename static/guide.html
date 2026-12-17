@@ -195,6 +195,9 @@ collector to include it.</p>
 <li><em>Off:</em> start it on the engine's page (<a href="#collect">Collect history</a>).</li>
 <li><em>Paused by the exchange's rate limit:</em> it waits and goes on by itself. The engine shares your network's
 limit with your browser: very large symbol lists make it wait more often.</li>
+<li><em>ClickHouse does not answer:</em> right after a start or an update ClickHouse needs a minute longer than the
+engine; the collector waits and says nothing. If it lasts more than a few minutes, the Activity says so: see
+<a href="#fix-clickhouse">ClickHouse</a>. When it answers again, the missed minutes are filled from the exchange.</li>
 <li>Other errors: the light and Activity say which file or symbol; it is tried again by itself. A symbol the exchange
 no longer lists can be removed from the list.</li>
 </ul>

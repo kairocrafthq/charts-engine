@@ -849,6 +849,33 @@ def _end_streams() -> None:
         _gen.update(n=_gen["n"] + 1, key="")
 
 
+_STARTED = time.time()
+_down = {"since": 0.0, "told": False}   # ClickHouse unreachable: since when, whether the Activity was told
+STARTUP_GRACE = 180   # s: right after a start or an update ClickHouse may still be starting (no warning for that)
+
+
+def _ch_down(e: Exception) -> bool:
+    """A pass that failed because ClickHouse did not answer: said in words once (not every 30 s), and not at all while
+    the engine has just started (an update restarts ClickHouse too; it takes longer to come up than the engine)."""
+    if not (isinstance(e, ch.CHError) and str(e).startswith("Connection error")):
+        return False
+    now = time.time()
+    _down["since"] = _down["since"] or now
+    if not _down["told"] and now - _STARTED > STARTUP_GRACE:
+        _down["told"] = True
+        _err(f"ClickHouse does not answer at {config.CH_URL} ({str(e).removeprefix('Connection error: ')}); "
+             "trying again every 30 s. If it lasts, check its container (docker compose ps clickhouse)")
+    return True
+
+
+def _ch_up() -> None:
+    if _down["since"]:
+        if _down["told"]:
+            events.log("collector.resumed", f"Collector: ClickHouse answers again (after {int(time.time() - _down['since'])} s); "
+                       "the missed minutes are filled from the exchange")
+        _down.update(since=0.0, told=False)
+
+
 _runs = {"n": 0}   # the run loop's generation: a loop from before a pause ends at its next pass (one loop at a time)
 
 
@@ -881,6 +908,7 @@ def _run(me: int = 0) -> None:
                 if _st["state"] in ("off", "waiting", "error"):
                     _st["state"] = "starting"   # the first pass: tables, symbols, streams, then the Vision plan (minutes)
                 _st["foreign"] = {t: why for t, why in schema.ensure(_client(), s["database"]).items() if why}
+                _ch_up()
                 for m in _markets(s):   # the other markets' databases
                     if m != "um":
                         _st["foreign"].update({f"{m}:{t}": why for t, why in schema.ensure(_client(), _db(m)).items() if why})
@@ -923,9 +951,12 @@ def _run(me: int = 0) -> None:
                 _wake.clear()
                 continue
         except Exception as e:   # noqa: BLE001
-            _st.update(state="error", error=str(e)[:300])
-            _err(f"run: {e}")
-            traceback.print_exc()
+            if _ch_down(e):
+                _st.update(state="waiting", error="ClickHouse does not answer yet; trying again every 30 s")
+            else:
+                _st.update(state="error", error=str(e)[:300])
+                _err(f"run: {e}")
+                traceback.print_exc()
         _wake.wait(30)
         _wake.clear()
 
