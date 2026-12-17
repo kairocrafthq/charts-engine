@@ -7,6 +7,12 @@ const API = new URL('../api/', import.meta.url).href;
 // sources) after signing in with the cloud account: the cloud's app asks the user, then sends back a token bound to
 // this engine (#token=…), kept in this tab only.
 const $ = (s) => document.querySelector(s);
+const h = (tag, { dataset, ...props } = {}, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  Object.assign(e.dataset, dataset || {});
+  e.append(...kids.filter(k => k != null));
+  return e;
+};
 const set = (check, ok, text) => {
   const li = document.querySelector(`[data-check=${check}]`);
   li.classList.toggle('ok', ok === true); li.classList.toggle('bad', ok === false);
@@ -15,33 +21,132 @@ const set = (check, ok, text) => {
 
 async function load() {
   let s;
-  try { s = await (await fetch(API + 'setup/status')).json(); } catch (e) { set('cloud', false, `The engine did not answer: ${e.message}`); return; }
+  try { s = await (await fetch(API + 'setup/status')).json(); } catch (e) { set('cloud', false, `The engine did not answer: ${e.message}`); overall(); return; }
   set('cloud', !s.cloud_error || !/not reachable/.test(s.cloud_error), !s.cloud_url ? 'CLOUD_URL is not set' : s.cloud_error && /not reachable/.test(s.cloud_error) ? `Not reachable (${s.cloud_url})` : `Reachable (${s.cloud_url})`);
   set('paired', s.paired, s.paired ? (s.env_key ? 'Paired (ENGINE_KEY in the environment)' : 'Paired') : s.cloud_error ? `Not paired: ${s.cloud_error}` : 'Not paired yet');
   const l = s.licence || {};
-  set('licence', !!l.ok, l.ok ? `${l.plan}, valid until ${new Date(l.exp * 1000).toLocaleString()} (renewed hourly)` : (l.error || 'No licence'));
+  set('licence', !!l.ok, l.ok ? `${(l.plan || '').replace(/^./, c => c.toUpperCase())}, valid until ${new Date(l.exp * 1000).toLocaleString()} (renewed hourly)` : (l.error || 'No licence'));
   const c = s.clickhouse || {};
   set('clickhouse', !!c.ok, c.ok ? `Connected, ${c.tables} market tables` : `Not reachable: ${c.error || ''}. Start the bundled ClickHouse (docker compose up -d clickhouse) or set CH_URL.`);
   $('#pair').hidden = s.paired || s.env_key;
+  $('#side-pair').hidden = $('#pair').hidden;
   $('#token-note').hidden = !s.setup_token || !!new URLSearchParams(location.search).get('token');
   set('sources', s.sources > 0, s.sources > 0 ? `${s.sources} enabled` : 'None yet: add one under Settings (signed in)');
   // engine/secretbox.py: SECRET_KEY / SECRET_KEY_FILE (outside the data volume), or an older engine's key in the volume
   const k = s.secrets || {};
   set('secrets', k.key === 'env' || k.key === 'file', k.key === 'env' ? 'SECRET_KEY (outside the data volume)' : k.key === 'file' ? 'SECRET_KEY_FILE (outside the data volume)' : (k.warning || ''));
-  $('[data-testid=setup-version]').textContent = `API ${s.api} · build ${s.build || '?'}`;
+  $('#engine-line').textContent = `Build ${s.build || '?'}, API ${s.api}`;
   updateNote(s.update, s.build);
   // the app is the cloud's (this engine answers no /app)
   if (s.cloud_public_url) $('[data-testid=setup-open-app]').href = `${s.cloud_public_url}/app`;
   status = s;
   settings();
+  overall();
 }
+
+// ---- the live status (GET setup/health, every 10 s while the tab is visible): services and market data
+let health = null;
+const row = (it) => h('li', { className: ['ok', 'warn', 'off'].includes(it.state) ? it.state : 'bad', dataset: { item: it.id } },
+  h('span', { className: 'lamp' }), h('div', {}, h('strong', { textContent: it.name }), h('div', { className: 'muted small', textContent: it.text })));
+async function loadHealth() {
+  try { health = await (await fetch(API + 'setup/health')).json(); } catch { health = null; }
+  const items = health?.items || [];
+  const engine = items.filter(i => i.group === 'engine' && !['cloud', 'licence'].includes(i.id));   // those two: the Setup checks
+  const data = items.filter(i => i.group === 'data');
+  $('#h-engine').replaceChildren(...(health ? engine.map(row) : [h('li', { className: 'bad' }, h('span', { className: 'lamp' }), h('div', {}, h('strong', { textContent: 'The engine' }), h('div', { className: 'muted small', textContent: 'Did not answer' })))]));
+  $('#h-data').replaceChildren(...(data.length ? data.map(row) : [h('li', { className: 'rows-empty muted small', textContent: health ? 'No data source runs yet: start the collector or add your ClickHouse under Settings.' : '' })]));
+  $('#checked').textContent = health ? `Checked ${new Date(health.at * 1000).toLocaleTimeString()}, refreshed every 10 seconds` : '';
+  devices();
+  overall();
+}
+
+// ---- the headline: the engine's state in one sentence, from every light on the board
+function overall() {
+  const lis = [...document.querySelectorAll('.board .rows > li:not(.rows-empty)')];
+  const name = (li) => li.querySelector('strong')?.textContent || '';
+  const bad = lis.filter(li => li.classList.contains('bad')), warn = lis.filter(li => li.classList.contains('warn'));
+  const ok = lis.filter(li => li.classList.contains('ok'));
+  const state = bad.length ? 'bad' : warn.length ? 'warn' : ok.length ? 'ok' : '';
+  const head = $('#headline'), top = $('#top-state');
+  head.dataset.state = state; top.dataset.state = state;
+  const list = (a) => a.slice(0, 3).map(name).join(', ') + (a.length > 3 ? ` and ${a.length - 3} more` : '');
+  head.textContent = !state ? 'Checking this engine…' : state === 'ok' ? 'Running.' : state === 'warn' ? 'Running, with warnings.' : 'Needs attention.';
+  $('#subline').textContent = !state ? 'The engine serves your market data, screener, backtests and 24/7 alerts from this machine.'
+    : state === 'ok' ? `All ${ok.length} parts are healthy: your market data, screener, backtests and 24/7 alerts are served from this machine.`
+    : state === 'warn' ? `Check ${list(warn)}. The other ${ok.length} parts are healthy.`
+    : `Not working: ${list(bad)}.${warn.length ? ` Also check ${list(warn)}.` : ''} Each line below says why.`;
+  top.querySelector('.top-state-text').textContent = !state ? 'Checking…' : state === 'ok' ? 'All healthy' : state === 'warn' ? `${warn.length} warning${warn.length > 1 ? 's' : ''}` : `${bad.length} not working`;
+}
+
+// ---- other devices: HTTPS on the network (the lan-https profile) and its root certificate
+const OS = {
+  Windows: ['As administrator (Command Prompt or PowerShell):', 'certutil -addstore -f Root kairocraft-engine-root.crt', 'Chrome and Edge use it after a restart of the browser. Firefox has its own store (see Firefox).'],
+  macOS: ['In Terminal:', 'sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain kairocraft-engine-root.crt', 'Or open the file, add it to the System keychain, then set it to Always Trust. Safari and Chrome use it; Firefox has its own store.'],
+  Linux: ['In a terminal:', 'sudo cp kairocraft-engine-root.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates', 'Chrome on Linux keeps its own list too: Settings → Privacy and security → Security → Manage certificates → Authorities → Import.'],
+  Firefox: ['On any system, Firefox has its own store:', null, 'Settings → Privacy & Security → Certificates → View Certificates → Authorities → Import, tick "Trust this CA to identify websites". Then reload the app\'s page.'],
+  iPhone: ['On iPhone and iPad:', null, 'Open the file (AirDrop or mail) → Settings → General → VPN & Device Management → install the profile; then Settings → General → About → Certificate Trust Settings → turn it on.'],
+  Android: ['On Android:', null, 'Settings → Security → More security settings → Encryption & credentials → Install a certificate → CA certificate, then pick the file.'],
+};
+function guessOs() {
+  const u = navigator.userAgent;
+  return /Firefox\//.test(u) ? 'Firefox' : /iPhone|iPad/.test(u) ? 'iPhone' : /Android/.test(u) ? 'Android' : /Mac OS X/.test(u) ? 'macOS' : /Windows/.test(u) ? 'Windows' : 'Linux';
+}
+let osPick = localStorage.getItem('engine.cert-os') || guessOs();
+function osTabs() {
+  $('#os-tabs').replaceChildren(...Object.keys(OS).map(k => h('button', { type: 'button', role: 'tab', className: 'seg-btn', textContent: k,
+    tabIndex: k === osPick ? 0 : -1, dataset: { os: k },
+    onclick: () => { osPick = k; localStorage.setItem('engine.cert-os', k); osTabs(); } })));
+  for (const b of $('#os-tabs').children) b.setAttribute('aria-selected', String(b.dataset.os === osPick));
+  const [lead, cmd, note] = OS[osPick];
+  $('#os-panel').replaceChildren(h('p', { className: 'small', textContent: lead }),
+    cmd ? h('div', { className: 'update-cmd' }, h('pre', {}, h('code', { textContent: cmd })), h('button', { className: 'btn small', type: 'button', textContent: 'Copy', onclick: async (e) => {
+      try { await navigator.clipboard.writeText(cmd); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select and copy'; } } })) : null,
+    h('p', { className: 'small muted', textContent: note }));
+}
+let fpDone = false;
+async function fingerprint() {   // the root's SHA-256, to compare with the installer's (only on the https address itself)
+  if (fpDone) return;
+  fpDone = true;
+  try {
+    const pem = await (await fetch('/kairocraft-engine-root.crt', { cache: 'no-store' })).text();
+    const b64 = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+    const der = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', der));
+    $('#root-fp').textContent = ` SHA-256 fingerprint: ${[...d].map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(':')}`;
+  } catch { /* not served here */ }
+}
+function devices() {
+  const lan = health?.lan;
+  const box = $('#devices-state');
+  if (!lan) {
+    $('#cert-guide').hidden = true;
+    box.dataset.state = '';
+    box.replaceChildren(h('p', { className: 'measure' }, 'On this computer the app reaches the engine at ', h('code', { textContent: 'http://localhost:8090' }), ': nothing to set up.'),
+      h('p', { className: 'measure muted small' }, 'To open the app on another device of your network (a laptop, a phone) with this engine, turn on HTTPS on your network: run the installer again with this computer\'s address, ',
+        h('code', { textContent: 'ENGINE_LAN_IP=192.168.1.50 sh install.sh' }), ' (it keeps your settings), then come back here for the root certificate. Away from home: ', h('a', { href: '#settings', textContent: 'Access from Other Devices' }), ' under Settings.'));
+    return;
+  }
+  const url = `https://${lan.ip}${lan.port === 443 ? '' : ':' + lan.port}`;
+  const here = location.protocol === 'https:' && location.hostname === lan.ip;
+  $('#lan-url').textContent = url; $('#lan-url-2').textContent = url;
+  $('#root-link').href = here ? '/kairocraft-engine-root.crt' : `${url}/kairocraft-engine-root.crt`;
+  $('#cert-guide').hidden = false;
+  box.dataset.state = here ? 'ok' : '';
+  box.replaceChildren(here
+    ? h('p', {}, h('strong', { textContent: 'This browser opened the engine at its network address. ' }), 'If it showed no warning, it trusts the certificate and the app on this device can use the engine too.')
+    : h('p', {}, h('strong', { textContent: `HTTPS on your network is on: ${url}. ` }), 'Other devices open the app with the engine there once they trust its certificate (below). Downloading the certificate from another device shows the browser\'s warning once: expected, the certificate is not trusted yet.'));
+  if (here) fingerprint();
+  if (!$('#os-tabs').childElementCount) osTabs();
+}
+setInterval(() => { if (!document.hidden) loadHealth(); }, 10_000);
+setInterval(() => { if (!document.hidden) load(); }, 60_000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadHealth(); });
 
 // ---- a newer release (the cloud names it with each licence renewal): what changed and how to update, step by step
 function updateNote(u, build) {
   const box = $('#update');
   box.hidden = !u;
   if (!u) return;
-  const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
   const steps = h('ol', { className: 'update-steps' }, ...u.steps.map((st) => h('li', {}, h('div', {}, st.text),
     ...(st.cmd ? [h('div', { className: 'update-cmd' }, h('pre', {}, h('code', {}, st.cmd)),
       h('button', { className: 'btn small', type: 'button', textContent: 'Copy', onclick: async (e) => {
@@ -114,6 +219,7 @@ let shown = false;
 function settings() {
   const ready = !!(status && status.paired && status.licence?.ok && status.engine_id);
   $('#settings').hidden = !ready;
+  $('#side-settings').hidden = !ready;
   if (!ready) return;
   const t = token();
   $('#signed-out').hidden = !!t;
@@ -151,3 +257,4 @@ $('#pair-form').addEventListener('submit', async (ev) => {
   load();
 });
 load();
+loadHealth();

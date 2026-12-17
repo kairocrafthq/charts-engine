@@ -240,6 +240,10 @@ main() {
     say "  Address:  https://$lan:$lport  (enter it in the app's User Engine… dialog, on any device of your network)"
     say "  Root certificate: $DIR/kairocraft-engine-root.crt  install it on every device that opens the app"
     say "            (README.md \"An engine on another computer of your network\"); without it the app cannot reach the engine"
+    say "            The engine's page has the steps for each device: https://$lan:$lport/setup#devices"
+    if command -v openssl >/dev/null 2>&1; then   # to compare with the one the engine's page shows
+      say "            $(openssl x509 -noout -fingerprint -sha256 -in kairocraft-engine-root.crt 2>/dev/null)"
+    fi
     say "  On this computer also: http://localhost:$port"
   elif [ -n "$domain" ]; then
     say "  Setup:    https://$domain/setup?token=$token  (pair it with a code from the app: user menu → User Engine… → Pairing code)"

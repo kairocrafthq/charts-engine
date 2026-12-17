@@ -41,6 +41,11 @@ services:
       # file: SECRET_KEY_FILE (e.g. a Docker secret, /run/secrets/engine_secret_key)
       SECRET_KEY: ${SECRET_KEY:-}
       SECRET_KEY_FILE: ${SECRET_KEY_FILE:-}
+      # HTTPS on the local network (the lan-https profile, caddy-lan): the setup page shows its address and the root
+      # certificate's guide when the profile is on
+      ENGINE_LAN_IP: ${ENGINE_LAN_IP:-}
+      ENGINE_LAN_PORT: ${ENGINE_LAN_PORT:-8443}
+      ENGINE_PROFILES: ${COMPOSE_PROFILES:-}
     ports:
       - "${ENGINE_BIND:-127.0.0.1}:${ENGINE_PORT:-8090}:8080"
     volumes:

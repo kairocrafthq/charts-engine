@@ -36,6 +36,8 @@ from . import flow, jsrunner, market, screener, store
 from .cloudrpc import account_fn, ready, user_fn
 
 POLL_SECONDS = 20
+# the loop's last pass (engine/health.py: the setup page's Status)
+LAST = {"started": False, "at": 0.0, "ms": 0, "error": ""}
 WARMUP_BARS = 600
 
 CONDS = {"crossing", "crossing_up", "crossing_down", "greater", "less", "closed_above", "closed_below",
@@ -780,10 +782,15 @@ def _run_watchlist_alerts(lst: list[dict]) -> int:
 
 def start_engine() -> None:
     def loop():
+        LAST["started"] = True
         while True:
+            t = time.time()
             try:
                 run_once()
+                LAST.update(error="")
             except Exception as e:  # keep the engine alive on transient DB errors
                 print(f"alert engine error: {e}", file=sys.stderr)
+                LAST.update(error=str(e)[:200])
+            LAST.update(at=time.time(), ms=int((time.time() - t) * 1000))
             time.sleep(POLL_SECONDS)
     threading.Thread(target=loop, name="alert-engine", daemon=True).start()

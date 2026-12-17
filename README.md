@@ -130,6 +130,14 @@ passwords and API keys you enter later), starts the engine with its own ClickHou
    engine is paired with your account and gets its licence.
 3. On the engine's page, start the collector if you want stored history (it is off until you accept its terms).
 
+**The engine's page** (`http://localhost:8090/setup`, or its network address) is its control panel: a headline with
+its state (*Running*, *Running, with warnings*, *Needs attention*), then a light and a line for every part, refreshed
+every 10 seconds: the cloud link, the pairing and the licence, the version (up to date, or the newer release with its
+steps), ClickHouse, the backtester, the custom indicator sandbox, the alert checks, and each market data source (the
+collector's Binance and the other exchanges: whether their websocket is open and when its last message came; your own
+ClickHouse servers). *Use It from Other Devices* shows the address and the root certificate's steps for each device
+when HTTPS on your network is on (below); *Settings* (signed in) holds the collector and the data sources.
+
 | | Command (in the terminal, in `~/kairocraft-engine`; on Windows in Ubuntu) |
 |---|---|
 | Update | download the newer release's `install.sh` and run it, in any folder (it finds the installed engine's folder, also one chosen with `ENGINE_DIR`, and keeps its `.env`, the pairing and the data; it stops if the data is there without its `.env`); the images are pinned by digest, so `docker compose pull` alone does not change them. When there is one, the engine's setup page and the app (user menu → *User Engine…*) show it with these steps |
@@ -487,7 +495,10 @@ then `docker compose up -d`. Reserve that address for this computer in your rout
 certificate names it, and a new address needs `ENGINE_LAN_IP` changed. **Off:** take `lan-https` out of
 `COMPOSE_PROFILES`, then `docker compose up -d --remove-orphans`.
 
-**The root certificate.** The installer copies it to `kairocraft-engine-root.crt` in the engine's folder; by hand:
+**The root certificate.** The engine's page offers it (*Use It from Other Devices*, a link to
+`https://<address>:8443/kairocraft-engine-root.crt`: the certificate only, never its key) with its SHA-256 fingerprint
+and the steps for the device you pick. The installer copies it to `kairocraft-engine-root.crt` in the engine's folder
+and prints the same fingerprint (with `openssl`); by hand:
 
 ```sh
 docker compose cp caddy-lan:/data/caddy/pki/authorities/local/root.crt ./kairocraft-engine-root.crt
@@ -508,7 +519,9 @@ Then enter `https://<address>:8443` in the app's *User Engine…* dialog (pair i
 prints). Chrome and Edge may ask once whether the app may *access devices on your local network*: allow it.
 
 **Without the root certificate the app cannot reach the engine**: the browser drops the connection before the app
-sees why, and the app reports that the engine is not reachable (with a hint to this section). Opening
+sees why, and the app reports that the engine is not reachable (with a hint to this section). **Installed it and the
+app still says so? Reload the app's page**: a browser (Firefox especially) may remember the failed connection of the
+open page. Opening
 `https://<address>:8443` once and accepting the warning is not enough for long: Caddy renews the certificate about
 every 12 hours.
 

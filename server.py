@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 from engine import alerts, ch, cloudrpc, config, datasources, flow, licence, live, market, paper, plans, screener, secretbox, tokens, trading
 from engine.collector import core as collector, terms as collector_terms
-from engine import access
+from engine import access, health
 
 
 MARKET_ROUTES = {"symbols", "timeframes", "bars", "flow", "quotes", "symbol", "listing", "screener", "backtest", "optimize"}
@@ -346,6 +346,8 @@ class Handler(BaseHTTPRequestHandler):
         """The setup page: the engine's checks, and pairing with a one-time code made in the app."""
         if sub == ["status"] and method == "GET":
             return self._json(setup_status())
+        if sub == ["health"] and method == "GET":
+            return self._json(health.health())
         if sub == ["pair"] and method == "POST":
             _auth_rate(self._ip(), "setup")
             b = self._body()

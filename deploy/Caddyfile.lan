@@ -19,5 +19,15 @@ https://{$ENGINE_LAN_IP}:8443 {
 		-Server
 	}
 	encode zstd gzip
-	reverse_proxy engine:8080
+	# the root certificate (only the certificate, never its key) for the other devices: the engine's page links it
+	handle /kairocraft-engine-root.crt {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		header Content-Type application/x-x509-ca-cert
+		header Content-Disposition "attachment; filename=kairocraft-engine-root.crt"
+		file_server
+	}
+	handle {
+		reverse_proxy engine:8080
+	}
 }

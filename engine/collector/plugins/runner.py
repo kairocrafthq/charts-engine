@@ -156,17 +156,31 @@ def _live(pid: str, cfg: dict, syms: list[str], stop) -> None:
     """The plugin's websocket of closed bars, reconnected with a backoff; bars written as they come."""
     P, m, delay = PLUGINS[pid], pid, 1
 
+    def ws(**kw):   # the websocket's state for the setup page's Status (engine/health.py)
+        with _lock:
+            _st.setdefault(pid, {}).setdefault("ws", {"state": "connecting", "seen": 0, "last": 0, "reconnects": 0}).update(kw)
+
     def on_bar(sym, bar):
         if sym in syms:
             core._insert({"backtest_1m_klines": _rows(sym, [bar])}, m)
             with _lock:
                 _st[pid]["live_bars"] += 1
+            ws(last=time.time())
+
+    def alive():   # the plugin asks between messages: the socket is open
+        ws(state="open", seen=time.time())
+        return not stop.is_set()
     while not stop.is_set():
+        ws(state="connecting")
         try:
-            P.live(cfg, syms, on_bar, lambda: not stop.is_set())
+            P.live(cfg, syms, on_bar, alive)
             delay = 1
         except PluginError as e:
             _status(pid, error=f"live: {e}")
+        with _lock:
+            w = _st.get(pid, {}).get("ws")
+            if w:
+                w.update(state="reconnecting", reconnects=w["reconnects"] + 1)
         if stop.wait(min(60, delay)):
             return
         delay *= 2
