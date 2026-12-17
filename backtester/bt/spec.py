@@ -34,10 +34,21 @@ def _num(v, what, lo=-1e12, hi=1e12):
     return v
 
 
-def operand(o):
-    """App operand -> engine operand. App: {ind, p, f, tf, sh} | {px, tf?, sh} | {const}. tf: app timeframe or None."""
+def _expr(text, want, tf_engine):
+    from backtestengine import expr
+    try:
+        return expr.app_expr(text, tf_engine, want).text
+    except expr.UnsupportedExpression as e:
+        raise SpecError(f'expression: {e}') from None
+
+
+def operand(o, tf_engine=None):
+    """App operand -> engine operand. App: {ind, p, f, tf, sh} | {px, tf?, sh} | {const} | {x: expression}.
+    tf: app timeframe or None. tf_engine: the strategy's / screen's timeframe (an expression's rsi_4h(14) on it)."""
     if not isinstance(o, dict):
         raise SpecError('operand must be an object')
+    if 'x' in o:   # an expression: close * 1.02, sma(50) - 2 * atr(14), Math.max(high[1], high[2]) (expr.app_expr)
+        return {'x': _expr(o['x'], 'number', tf_engine)}
     if 'const' in o:
         return {'const': float(_num(o['const'], 'value'))}
     sh = int(_num(o.get('sh', 0) or 0, 'shift', 0, MAX_SHIFT))
@@ -90,7 +101,7 @@ def _join(c, out):
     return out
 
 
-def cond(c, depth=0):
+def cond(c, depth=0, tf_engine=None):
     """A condition {a, op, b, join?} or a group {group: [conditions or groups], join?}: the group's conditions
     combined like a list (AND binds tighter than OR), the group one condition to the list around it."""
     if isinstance(c, dict) and 'group' in c:
@@ -99,10 +110,12 @@ def cond(c, depth=0):
         g = c.get('group')
         if not isinstance(g, list) or not g:
             raise SpecError('a group needs at least one condition')
-        return _join(c, {'group': [cond(x, depth + 1) for x in g]})
+        return _join(c, {'group': [cond(x, depth + 1, tf_engine) for x in g]})
+    if isinstance(c, dict) and 'expr' in c:   # a whole condition: rsi(14) < 30 && close > ema(200)
+        return _join(c, {'expr': _expr(c['expr'], 'condition', tf_engine)})
     if not isinstance(c, dict) or c.get('op') not in OPS:
         raise SpecError(f'condition operator must be one of {", ".join(OPS)}')
-    a, b = operand(c.get('a')), operand(c.get('b'))
+    a, b = operand(c.get('a'), tf_engine), operand(c.get('b'), tf_engine)
     if 'const' in a:
         raise SpecError('the left side of a condition cannot be a plain number')
     return _join(c, {'op': c['op'], 'a': a, 'b': b})
@@ -117,19 +130,19 @@ def leaves(lst):
             yield c
 
 
-def conds(lst, what='conditions', min_n=0):
+def conds(lst, what='conditions', min_n=0, tf_engine=None):
     if not isinstance(lst, list) or not min_n <= len(lst) <= MAX_CONDS:
         raise SpecError(f'{what}: {min_n} to {MAX_CONDS} conditions')
-    out = [cond(c) for c in lst]
+    out = [cond(c, tf_engine=tf_engine) for c in lst]
     if len(list(leaves(out))) > MAX_CONDS:
         raise SpecError(f'{what}: at most {MAX_CONDS} conditions in all its groups')
     return out
 
 
-def columns(lst):
+def columns(lst, tf_engine=None):
     if not isinstance(lst, list) or len(lst) > MAX_COLUMNS:
         raise SpecError(f'columns: at most {MAX_COLUMNS}')
-    out = [operand(o) for o in lst]
+    out = [operand(o, tf_engine) for o in lst]
     if any('const' in o for o in out):
         raise SpecError('a column cannot be a plain number')
     return out
@@ -180,7 +193,7 @@ def strategy(s):
         sd = s.get(side)
         if not sd:
             continue
-        out[side] = {'entry': conds(sd.get('entry'), f'{side} entry', 1), 'stop': _exit(sd.get('stop'), f'{side} stop'),
+        out[side] = {'entry': conds(sd.get('entry'), f'{side} entry', 1, out['tf']), 'stop': _exit(sd.get('stop'), f'{side} stop'),
                      'tp': _exit(sd.get('tp'), f'{side} take-profit')}
         order = _order(sd.get('order'), f'{side} entry order')
         if order:
@@ -208,4 +221,10 @@ def meta():
     return {'indicators': [{'name': k, 'defaults': list(v), 'fields': list(indicators.FIELDS.get(k, ()))}
                            for k, v in indicators.DEFAULTS.items() if k != 'price'],
             'timeframes': list(APP_TO_ENGINE), 'prices': list(PRICES), 'ops': list(OPS),
-            'max_conds': MAX_CONDS, 'max_columns': MAX_COLUMNS}
+            'max_conds': MAX_CONDS, 'max_columns': MAX_COLUMNS,
+            'expressions': {'max_length': expr_limits()[0], 'math': expr_limits()[1]}}
+
+
+def expr_limits():
+    from backtestengine import expr
+    return expr.MAX_TEXT, sorted(expr.MATH)

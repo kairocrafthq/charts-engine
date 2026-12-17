@@ -49,7 +49,7 @@ def run(src, tf, conds, columns, symbols=None, regime=True):
     data.use(market.recent_provider(src))
     ops = []
     flat = list(spec.leaves(conds))   # inside groups too
-    for o in [c['a'] for c in flat] + [c['b'] for c in flat] + list(columns):
+    for o in [c['a'] for c in flat if 'a' in c] + [c['b'] for c in flat if 'b' in c] + list(columns):
         if 'const' not in o and o not in ops:
             ops.append(o)
     rows, skipped = [], 0

@@ -67,8 +67,8 @@ def handle(path, body):
     if path == '/screen':
         src = _source(body.get('source'))
         tf = spec.tf(body.get('tf'))
-        conds = spec.conds(body.get('conds') or [])
-        cols = spec.columns(body.get('columns') or [])
+        conds = spec.conds(body.get('conds') or [], tf_engine=tf)
+        cols = spec.columns(body.get('columns') or [], tf)
         syms = spec.symbols(body.get('symbols'), MAX_SCREEN_SYMBOLS)
         return screen.run(src, tf, conds, cols, syms, regime=bool(body.get('regime', True)))
     if path == '/backtest':
@@ -130,12 +130,11 @@ def handle(path, body):
         out = {}
         if 'strategy' in body:
             out['strategy'] = spec.strategy(body['strategy'])
+        tfe = spec.tf(body['tf']) if 'tf' in body else None
         if 'conds' in body:
-            out['conds'] = spec.conds(body['conds'])
+            out['conds'] = spec.conds(body['conds'], tf_engine=tfe)
         if 'columns' in body:
-            out['columns'] = spec.columns(body['columns'])
-        if 'tf' in body:
-            spec.tf(body['tf'])
+            out['columns'] = spec.columns(body['columns'], tfe)
         return out
     return None
 

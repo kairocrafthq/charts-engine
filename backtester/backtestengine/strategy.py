@@ -142,9 +142,18 @@ class Frame:
             return np.where(ok, v[idx], np.nan)
         return series_cache.get(key, make)
 
+    def _expr(self, text, want):
+        from . import expr   # expr imports Frame from here
+        k = ('expr', want, text)
+        if k not in self._cache:
+            self._cache[k] = expr.evaluate(expr.app_expr(text, self.tf, want), self)
+        return self._cache[k]
+
     def series(self, o):
         if 'const' in o:
             return np.full(len(self.c), float(o['const']))
+        if 'x' in o:   # an expression operand: sma(50) * 1.02 (expr.app_expr)
+            return self._expr(o['x'], 'number')
         k = repr(o)
         if k not in self._cache:
             sh = o.get('sh', 0)
@@ -165,6 +174,8 @@ class Frame:
         return self._cache[k]
 
     def cond(self, c):
+        if 'expr' in c:   # a whole condition as an expression: rsi(14) < 30 && close > ema(200)
+            return self._expr(c['expr'], 'condition')
         a, b = self.series(c['a']), self.series(c['b'])
         with np.errstate(invalid='ignore'):
             if c['op'] == '<':
@@ -208,6 +219,8 @@ def js_conds(conds):
 
 # ------------------------------------------------------------------ Node engine export
 def js_operand(o):
+    if 'x' in o:
+        raise ValueError('expressions are not exported to the Node engine format')
     if 'const' in o:
         return repr(float(o['const'])) if not float(o['const']).is_integer() else str(int(o['const']))
     pre = f"candle[{o['sh']}]" if o.get('sh') else 'candle'
@@ -220,6 +233,8 @@ def js_operand(o):
 
 
 def js_cond(c):
+    if 'expr' in c:
+        raise ValueError('expressions are not exported to the Node engine format')
     if 'group' in c:
         return f"({js_conds(c['group'])})"
     a, b = js_operand(c['a']), js_operand(c['b'])

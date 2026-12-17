@@ -31,6 +31,7 @@ Exits follow backtest.js:
 Known difference: while an indicator has no value yet, Node reads it as null, which JavaScript compares as 0
 (`null < 50` is true); here it is NaN and every comparison is false. With full warm-up this does not occur.
 """
+import functools
 import re
 
 import numpy as np
@@ -39,10 +40,11 @@ from . import indicators, sim
 from .strategy import Frame
 
 PRICES = ('open', 'high', 'low', 'close', 'volume')
-TFS = ('1m', '5m', '15m', '30m', '1h', '4h', '1d')
-MATH = {'abs': np.abs, 'min': np.minimum, 'max': np.maximum, 'sqrt': np.sqrt, 'log': np.log, 'exp': np.exp,
+TFS = ('1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '12h', '1d', '1w')
+MATH = {'abs': np.abs, 'min': lambda *a: functools.reduce(np.minimum, a), 'max': lambda *a: functools.reduce(np.maximum, a), 'sqrt': np.sqrt, 'log': np.log, 'exp': np.exp,
         'floor': np.floor, 'ceil': np.ceil, 'round': lambda x: np.floor(np.asarray(x, float) + 0.5), 'pow': np.power,
         'sign': np.sign}
+MATH_ARGS = {'min': (1, 8), 'max': (1, 8), 'pow': (2, 2)}   # the others: exactly one
 # backend/strategyEvaluator.js isKnownAtEntryOpen
 _NOT_AT_OPEN = re.compile(r'\bentry\s*(\[\s*0\s*\])?\s*\.\s*(?!open\b)[A-Za-z_$]')
 
@@ -93,6 +95,8 @@ class _Parser:
     def take(self, kind=None, value=None):
         tok = self.t[self.i]
         if (kind and tok[0] != kind) or (value is not None and tok[1] != value):
+            if tok[0] == 'end':
+                raise UnsupportedExpression(f'{value or kind!r} missing at the end of {self.text!r}')
             raise UnsupportedExpression(f'expected {value or kind}, got {tok[1]!r} in {self.text!r}')
         self.i += 1
         return tok
@@ -138,6 +142,8 @@ class _Parser:
             e = self.expr(0)
             self.take('op', ')')
             return e
+        if kind == 'end':
+            raise UnsupportedExpression(f'{self.text!r} ends too early: a value is missing at the end')
         raise UnsupportedExpression(f'unexpected {v!r} in {self.text!r}')
 
     def postfix(self, e):
@@ -183,9 +189,9 @@ def _num(v):
 def _operand(name, args, strategy_tf, text):
     """Indicator / price operand from a Node member name and its call arguments (None when not called)."""
     tf = None
-    m = re.match(r'^(.*)_(\d+[mhd])$', name)
+    m = re.match(r'^(.*)_(\d+[mhdwDW])$', name)
     if m:
-        name, tf = m.group(1), m.group(2)
+        name, tf = m.group(1), m.group(2).lower()   # rsi_1D(14) as rsi_1d(14)
         if tf not in TFS:
             raise UnsupportedExpression(f'timeframe {tf} in {text!r}: only {TFS}')
         if tf == strategy_tf:
@@ -196,7 +202,7 @@ def _operand(name, args, strategy_tf, text):
         raise UnsupportedExpression(f'candle.{name} is not a price; indicators are called: candle.{name}(...) in {text!r}')
     base, _, field = name.partition('_')
     if base not in indicators.DEFAULTS or base == 'price':
-        raise UnsupportedExpression(f'indicator {base!r} is not in the Python engine (has: '
+        raise UnsupportedExpression(f'unknown indicator {base!r} (known: '
                                     f'{", ".join(k for k in indicators.DEFAULTS if k != "price")}) in {text!r}')
     fields = indicators.FIELDS.get(base)
     if fields and field not in fields:
@@ -231,11 +237,26 @@ def _resolve(e, ctx):
         return ('bin', e[1], _resolve(e[2], ctx), _resolve(e[3], ctx))
     if kind == '?':
         return ('?', _resolve(e[1], ctx), _resolve(e[2], ctx), _resolve(e[3], ctx))
+    if kind == 'index':   # the app's form: close[1], rsi(14)[2] (n candles back)
+        base = _resolve(e[1], ctx)
+        sh = _const(e[2], text)
+        if base[0] not in ('ser', 'ent') or not float(sh).is_integer() or sh < 0:
+            raise UnsupportedExpression(f'[n] goes after a price or an indicator, n a whole number >= 0, in {text!r}')
+        return (base[0], base[1], base[2] + int(sh))
     if kind == 'call':
         f = e[1]
+        if f[0] == 'id' and f[1] in ('crossover', 'crossunder'):   # the app's form of candle.crossover(a, b)
+            f = ('member', ('id', 'candle'), f[1])
+        if f[0] == 'id' and f[1] != 'Math':   # the app's form: sma(50), rsi_4h(14), macd_signal(12, 26, 9)
+            return _ref(('id', 'candle'), f[1], e[2], ctx)
+        if f[0] == 'member' and f[1][0] == 'id' and f[1][1] in indicators.DEFAULTS:   # macd.signal(12, 26, 9)
+            return _ref(('id', 'candle'), f"{f[1][1]}_{f[2]}", e[2], ctx)
         if f[0] == 'member' and f[1] == ('id', 'Math'):
             if f[2] not in MATH:
-                raise UnsupportedExpression(f'Math.{f[2]} in {text!r}')
+                raise UnsupportedExpression(f'Math.{f[2]} is not available (has: {", ".join(sorted(MATH))}) in {text!r}')
+            lo, hi = MATH_ARGS.get(f[2], (1, 1))
+            if not lo <= len(e[2]) <= hi:
+                raise UnsupportedExpression(f'Math.{f[2]} takes {lo if lo == hi else f"{lo} to {hi}"} argument{"s" if hi > 1 else ""} in {text!r}')
             return ('math', f[2], [_resolve(a, ctx) for a in e[2]])
         if f[0] == 'member' and f[1] == ('id', 'candle') and f[2] in ('crossover', 'crossunder'):
             if len(e[2]) != 2:
@@ -312,6 +333,52 @@ class Expr:
         self.reads_entry = any(n[0] == 'ent' for n in nodes)
         self.known_at_open = not _NOT_AT_OPEN.search(text)
         self.operands = [n[1] for n in nodes if n[0] in ('ser', 'ent')]
+
+
+# ------------------------------------------------------------------ the app's expressions (bt/spec.py)
+MAX_TEXT = 400       # characters of one expression
+MAX_NODES = 80       # parts of its tree (numbers, operators, indicators)
+MAX_OPERANDS = 12    # indicators and prices it reads
+
+
+def app_expr(text, tf, want):
+    """An expression of the app's strategy tester / screener: an operand (want='number': close > sma(50) * 1.02's
+    right side) or a whole condition (want='condition': rsi(14) < 30 && close > ema(200)). tf: the engine timeframe.
+    Data, never code: only this parser's subset, the known indicators, prices, numbers and Math.*; bounded size."""
+    if not isinstance(text, str) or not text.strip():
+        raise UnsupportedExpression('the expression is empty')
+    text = text.strip()
+    if len(text) > MAX_TEXT:
+        raise UnsupportedExpression(f'the expression is longer than {MAX_TEXT} characters')
+    ex = Expr(text, tf, False)
+    nodes = list(_walk(ex.node))
+    if len(nodes) > MAX_NODES:
+        raise UnsupportedExpression(f'the expression has more than {MAX_NODES} parts')
+    if len(ex.operands) > MAX_OPERANDS:
+        raise UnsupportedExpression(f'the expression reads more than {MAX_OPERANDS} indicators or prices')
+    for o in ex.operands:
+        if tf in TFS and o.get('tf') and TFS.index(o['tf']) < TFS.index(tf):
+            raise UnsupportedExpression(f'timeframe {o["tf"]} in {text!r}: only the strategy\'s ({tf}) or a higher one')
+    for o in ex.operands:   # parameters as the editor's (bt/spec.py operand): whole 1 .. 1000, decimals (0, 1000]
+        d = indicators.DEFAULTS.get(o.get('ind'), ())
+        for v, dv in zip(o.get('p') or (), d):
+            if isinstance(dv, str):
+                continue
+            dec = isinstance(dv, float) or not float(v).is_integer()   # as bt/spec.py: bb(20, 2.5) is a decimal
+            if not (0 < v <= 1000 if dec else 1 <= v <= 1000):
+                raise UnsupportedExpression(f'{o["ind"]}: parameter {_num(v)} must be in {"(0, 1000]" if dec else "1 .. 1000"} in {text!r}')
+    if want == 'number' and ex.is_cond:
+        raise UnsupportedExpression(f'{text!r} is a condition (true / false); a side of a comparison needs a number')
+    if want == 'condition' and not ex.is_cond:
+        raise UnsupportedExpression(f'{text!r} is a number; a condition needs a comparison (e.g. ... > 0)')
+    return ex
+
+
+def evaluate(ex, frame):
+    """The expression on every candle of the frame: floats (an operand) or booleans (a condition)."""
+    n = len(frame.c)
+    v = _Eval(frame).ev(ex.node, np.arange(n))
+    return _truthy(v) if ex.is_cond else np.asarray(v, float)
 
 
 # ------------------------------------------------------------------ evaluation on arrays
