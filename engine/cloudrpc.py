@@ -29,33 +29,8 @@ ERRORS: dict[str, type] = {}        # application errors passed from the cloud t
 
 class RPCError(Exception):
     """A failed cloud call. `refused`: the cloud's signed refusal of this engine (engine/licence.py verify_refusal);
-    anything else (no connection, DNS, a 5xx, a proxy's or CDN's 403) is an outage. `transient`: no connection, a 5xx
-    or a broken answer (e.g. the cloud restarting for an update: a few seconds of 502)."""
+    anything else (no connection, DNS, a 5xx, a proxy's or CDN's 403) is an outage."""
     refused = False
-    transient = False
-
-
-_outage: dict = {}   # what (e.g. "Paper strategies") -> {"since", "told"}: the cloud not answering it
-OUTAGE_GRACE = 180   # s: a short outage (an update of the cloud restarts it) is not reported; the loops try again
-
-
-def quiet_outage(what: str, e: Exception) -> bool:
-    """A transient cloud error in a loop that tries again by itself: True (handled) and quiet for OUTAGE_GRACE, then
-    one warning; False for any other error (the caller reports it)."""
-    if not getattr(e, "transient", False):
-        return False
-    o = _outage.setdefault(what, {"since": time.time(), "told": False})
-    if not o["told"] and time.time() - o["since"] > OUTAGE_GRACE:
-        o["told"] = True
-        events.log("cloud.unreachable", f"{what}: the cloud has not answered for {int(time.time() - o['since'])} s ({e}); "
-                   "tried again every few seconds", level="warn")
-    return True
-
-
-def outage_over(what: str) -> None:
-    o = _outage.pop(what, None)
-    if o and o["told"]:
-        events.log("cloud.back", f"{what}: the cloud answers again (after {int(time.time() - o['since'])} s)")
 
 
 def passthrough(cls: type) -> type:
@@ -155,18 +130,13 @@ def _call_cloud(name: str, args: list, kwargs: dict, key: str | None = None):
                        "User Engine…). Alerts and paper trading pause.", level="error")
         err = RPCError(f"cloud {name}: {e.code} {msg}")
         err.refused = refused
-        err.transient = e.code >= 500
         raise err from None
     except (urllib.error.URLError, OSError) as e:
         _refused[key] = max(_refused.get(key, 0), time.time() + 30)   # the cloud is down: try again in a while
-        err = RPCError(f"cloud not reachable ({name}): {getattr(e, 'reason', e)}")
-        err.transient = True
-        raise err from None
+        raise RPCError(f"cloud not reachable ({name}): {getattr(e, 'reason', e)}") from None
     except (ValueError, http.client.HTTPException) as e:   # not JSON (a proxy's page), a cut-off answer: an outage
         _refused[key] = max(_refused.get(key, 0), time.time() + 30)
-        err = RPCError(f"cloud {name}: a broken answer ({type(e).__name__})")
-        err.transient = True
-        raise err from None
+        raise RPCError(f"cloud {name}: a broken answer ({type(e).__name__})") from None
     if not isinstance(out, dict):
         raise RPCError(f"cloud {name}: a broken answer")
     if out.get("lic") and name != "licence.renew":

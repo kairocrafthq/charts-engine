@@ -32,7 +32,7 @@ import threading
 import time
 import traceback
 
-from . import cloudrpc, flow, jsrunner, market, screener, store
+from . import flow, jsrunner, market, screener, store
 from . import events
 from .cloudrpc import account_fn, ready, user_fn
 
@@ -792,10 +792,8 @@ def start_engine() -> None:
             try:
                 run_once()
                 LAST.update(error="")
-                cloudrpc.outage_over("Alerts")
             except Exception as e:  # keep the engine alive on transient DB errors
-                if not cloudrpc.quiet_outage("Alerts", e):   # the cloud restarting (an update): quiet a while
-                    events.log("alerts.error", f"The alert check failed (tried again in {POLL_SECONDS} s): {e}", level="error")
+                events.log("alerts.error", f"The alert check failed (tried again in {POLL_SECONDS} s): {e}", level="error")
                 LAST.update(error=str(e)[:200])
             LAST.update(at=time.time(), ms=int((time.time() - t) * 1000))
             time.sleep(POLL_SECONDS)

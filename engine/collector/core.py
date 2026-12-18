@@ -288,21 +288,7 @@ def _rest(path: str, provider: str = PROVIDER):
     else:
         raise live.RateLimited("the collector's share of the API weight stays used")
     _st["rest"]["calls"] += 1
-    try:
-        return live._get(provider, path, timeout=30)
-    except live.LiveError as e:
-        # the exchange dropped the connection (reset, timeout): once more after a pause, then reported. Not an HTTP
-        # answer (a 4xx / 429 is not tried again here: the weight guard above handles the limits)
-        if not _transport_error(e) or _stop.wait(3):
-            raise
-        _st["rest"]["calls"] += 1
-        return live._get(provider, path, timeout=30)
-
-
-def _transport_error(e: Exception) -> bool:
-    s = str(e)
-    return "HTTP " not in s and any(x in s for x in ("Errno 104", "Connection reset", "timed out", "Errno 110",
-                                                     "Remote end closed", "EOF occurred", "Errno 32"))
+    return live._get(provider, path, timeout=30)
 
 
 _csize: dict = {"at": 0.0, "v": {}}   # COIN-M symbol -> contract size (USD), from exchangeInfo (hourly)
