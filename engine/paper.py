@@ -23,7 +23,7 @@ import threading
 import time
 import traceback
 
-from . import datasources, screener, trading
+from . import cloudrpc, datasources, screener, trading
 from . import events
 from .cloudrpc import account_fn, ready, user_fn
 
@@ -186,7 +186,9 @@ def run_once() -> None:
             step(p, p["user_id"])
         except screener.BTError as e:
             events.log("paper.error", f"A paper strategy could not step: {e}", level="error", strategy=p["id"])
-        except Exception:
+        except Exception as e:
+            if cloudrpc.quiet_outage("Paper strategies", e):
+                continue
             traceback.print_exc()
 
 
@@ -196,7 +198,9 @@ def start_engine() -> None:
         while True:
             try:
                 run_once()
+                cloudrpc.outage_over("Paper strategies")
             except Exception as e:
-                events.log("paper.error", f"The paper strategies' pass failed: {e}", level="error")
+                if not cloudrpc.quiet_outage("Paper strategies", e):   # the cloud restarting (an update): quiet a while
+                    events.log("paper.error", f"The paper strategies' pass failed: {e}", level="error")
             time.sleep(POLL_SECONDS)
     threading.Thread(target=loop, name="paper-engine", daemon=True).start()
