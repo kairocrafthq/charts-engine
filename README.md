@@ -16,7 +16,8 @@ It also runs what needs that history around the clock:
   flow and derivatives history (taker volume, open interest, long / short ratios, funding, liquidations) in your
   ClickHouse, filled by the collector from the sources below (including your own data subscriptions), or read from
   the market data you already store: any tables or views and column names, one data source per market, a read-only
-  user.
+  user. A data source's ClickHouse can have up to 4 addresses (e.g. on your local network and over a VPN): the first
+  that answers is used, an earlier one again once it answers; the status shows which one, the Activity each change.
 - **Collector**: downloads Binance USDT-M futures history into your ClickHouse, and optionally COIN-M futures and the
   options BVOL volatility index. It uses Binance Vision's public archive, the REST API and the live streams, and stays
   within a share of your IP address's API limits. Other sources (1m bars, each in its own database and data source):

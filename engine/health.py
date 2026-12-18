@@ -172,8 +172,18 @@ def data() -> list[dict]:
     for x in datasources.sources():
         if datasources.is_collector(x.cfg):
             continue
-        out.append(_item("ds:" + x.prefix, x.cfg.get("name") or x.prefix, "ok",
-                         f"Your ClickHouse, {len(x.cfg.get('tables') or {})} tables" + (f", live prices from {x.cfg['live']}" if x.cfg.get("live") else ""), "data"))
+        # a quick check (it also moves to another address when the one in use stopped answering: LAN / VPN)
+        adr = datasources.addresses(x.cfg)
+        try:
+            x.client._request("SELECT 1", timeout=3)
+            c = x.client
+            via = f" via {datasources._where(c.url, c.labels[c.i])}" if len(adr) > 1 else ""
+            lvl, txt = "ok", f"Your ClickHouse{via}, {len(x.cfg.get('tables') or {})} tables" + (f", live prices from {x.cfg['live']}" if x.cfg.get("live") else "")
+        except ch.CHError as e:
+            lvl = "bad"
+            txt = (f"No address answers ({', '.join(datasources._where(a['url'], a.get('label') or '') for a in adr)}): {_short(str(e))}"
+                   if len(adr) > 1 else f"ClickHouse does not answer: {_short(str(e))}")
+        out.append(_item("ds:" + x.prefix, x.cfg.get("name") or x.prefix, lvl, txt, "data"))
     return out
 
 

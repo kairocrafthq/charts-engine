@@ -53,7 +53,8 @@ def bt(path: str, body: dict | None = None, timeout: float = 120) -> dict:
 
 def source_cfg(src) -> dict:
     """What the backtester needs to read a data source (sent with each request; nothing is stored there)."""
-    return {"prefix": src.prefix, "url": src.cfg["url"], "user": src.cfg["user"], "password": src.cfg.get("password", ""),
+    # url: the address that answers now (a source may have several: LAN, VPN)
+    return {"prefix": src.prefix, "url": src.url, "user": src.cfg["user"], "password": src.cfg.get("password", ""),
             "db": src.db, "tables": src.tables, "cols": src.cols, "recent": src.cfg.get("recent") or "",
             "live": src.live, "flow": src.flow}
 

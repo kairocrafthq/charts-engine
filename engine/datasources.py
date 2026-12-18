@@ -59,6 +59,21 @@ decrypt = secretbox.decrypt
 # --------------------------------------------------------------------------- source object
 
 
+MAX_ADDRESSES = 4   # one ClickHouse at several addresses: on the local network, over a VPN, Tailscale, a public name
+_active: dict = {}  # source id -> (its addresses, the index in use, verified): kept when the sources are rebuilt (30 s)
+
+
+def addresses(cfg: dict) -> list[dict]:
+    """A source's addresses [{url, label}], the first preferred; an older source has its url only."""
+    out = [a for a in (cfg.get("addresses") or []) if isinstance(a, dict) and a.get("url")]
+    return out or ([{"url": cfg["url"], "label": ""}] if cfg.get("url") else [])
+
+
+def _where(url: str, label: str) -> str:
+    host = url.split("//", 1)[-1]
+    return f"{label} ({host})" if label else host
+
+
 class Source:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -67,10 +82,34 @@ class Source:
         self.db = cfg["database"]
         self.tables: dict = cfg["tables"]
         self.cols = {**DEFAULT_COLUMNS, **(cfg.get("columns") or {})}
-        self.client = ch.Client(cfg["url"], cfg["user"], cfg.get("password", ""))
+        adr = addresses(cfg)
+        urls = [_url(a["url"]).rstrip("/") for a in adr]
+        self.client = ch.Failover(urls, cfg["user"], cfg.get("password", ""), labels=[a.get("label") or "" for a in adr],
+                                  on_switch=self._switched)
+        keep = _active.get(self.id)
+        if keep and keep[0] == urls:
+            self.client.i, self.client.verified = keep[1], keep[2]
+            self.client.url = self.client.clients[keep[1]].url
         self.live = cfg.get("live") or ""
         self.flow = flow_tables(cfg.get("flow"))
         self.plan = self._plan()
+
+    def _switched(self, old: int, new: int, why: str) -> None:
+        c = self.client
+        _active[self.id] = ([x.url for x in c.clients], new, True)
+        frm, to = _where(c.clients[old].url, c.labels[old]), _where(c.clients[new].url, c.labels[new])
+        if why == "preferred":
+            msg = f"{self.prefix}: back to ClickHouse at {to} (it answers again)"
+        elif why == "the first that answers":
+            msg = f"{self.prefix}: ClickHouse at {to} ({frm} does not answer)"
+        else:
+            msg = f"{self.prefix}: ClickHouse at {to} now: {frm} stopped answering ({why})"
+        events.log("datasource.address", msg, source=self.prefix)
+
+    @property
+    def url(self) -> str:
+        """The address in use (the one that answers)."""
+        return self.client.url
 
     def table(self, tf: str) -> str:
         return f"{ch.quote_ident(self.db)}.{ch.quote_ident(self.tables[tf])}"
@@ -109,6 +148,8 @@ class Source:
         c["flow"] = self.flow
         c["timeframes"] = list(self.plan.keys())
         c["collector"] = is_collector(self.cfg)
+        c["addresses"] = addresses(self.cfg)
+        c["active"] = self.client.url
         return c
 
 
@@ -150,8 +191,17 @@ def _decode_rows(rows: list[dict]) -> list[dict]:
             "password": pw, "database": r["database"], "tables": json.loads(r["tables"] or "{}"),
             "columns": json.loads(r["columns"] or "{}"), "live": r["live"], "recent": r.get("recent") or "",
             "flow": _json_obj(r.get("flow")), "categories": _json_obj(r.get("categories")), "enabled": bool(int(r["enabled"])), "sort": int(r["sort"]),
+            "addresses": _json_list(r.get("addresses")),
         })
     return out
+
+
+def _json_list(v) -> list:
+    try:
+        o = json.loads(v or "[]")
+    except ValueError:
+        return []
+    return o if isinstance(o, list) else []
 
 
 def _json_obj(v) -> dict:
@@ -231,18 +281,42 @@ def _url(url: str) -> str:
     return url
 
 
-def _password(cfg: dict, url: str) -> str:
-    """The password given; none: the source's stored one when the URL and user are unchanged, or for a new source on
-    the engine's own ClickHouse (its URL and user) the engine's (as its default source uses)."""
+def _addresses_in(cfg: dict) -> list[dict]:
+    """The addresses a form sent ([{url, label}], or its url alone), normalized: at most MAX_ADDRESSES, no repeats."""
+    raw = cfg.get("addresses") if isinstance(cfg.get("addresses"), list) and cfg.get("addresses") else [{"url": cfg.get("url", "")}]
+    out = []
+    for a in raw:
+        a = a if isinstance(a, dict) else {"url": a}
+        if not str(a.get("url") or "").strip():
+            continue
+        u = _url(a["url"]).rstrip("/")
+        if u in (x["url"] for x in out):
+            continue
+        out.append({"url": u, "label": str(a.get("label") or "").strip()[:30]})
+    if len(out) > MAX_ADDRESSES:
+        raise ValueError(f"At most {MAX_ADDRESSES} addresses for one ClickHouse")
+    return out
+
+
+def _password(cfg: dict, url: str | list[str]) -> str:
+    """The password given; none: the source's stored one when every address and the user are unchanged (a stored
+    password goes to no new address: adding one asks for it again), or for a new source on the engine's own
+    ClickHouse (its URL and user) the engine's (as its default source uses)."""
+    urls = [_url(u).rstrip("/") for u in ([url] if isinstance(url, str) else url)]
     pw = cfg.get("password")
     if pw is not None:
         return pw
     prev = next((s for s in sources(enabled_only=False) if s.id == cfg.get("id")), None) if cfg.get("id") else None
     if prev:   # the stored password goes only where it was stored for: the same server and user
-        same = (_url(prev.cfg.get("url", "")) == url
-                and (prev.cfg.get("user") or "default") == (cfg.get("user") or "default"))
-        return prev.cfg.get("password", "") if same else ""
-    if url.rstrip("/") == _url(config.CH_URL).rstrip("/") and (cfg.get("user") or "default") == (config.CH_USER or "default"):
+        had = {_url(a["url"]).rstrip("/") for a in addresses(prev.cfg)}
+        if (prev.cfg.get("user") or "default") != (cfg.get("user") or "default"):
+            return ""
+        new = [u for u in urls if u not in had]
+        if new and prev.cfg.get("password"):
+            raise ValueError(f"Type the password again: the saved one is not sent to a new address ({', '.join(new)})")
+        return prev.cfg.get("password", "")
+    if len(urls) == 1 and urls[0].rstrip("/") == _url(config.CH_URL).rstrip("/") \
+            and (cfg.get("user") or "default") == (config.CH_USER or "default"):
         return config.CH_PASSWORD
     return ""
 
@@ -251,8 +325,10 @@ def save(cfg: dict) -> dict:
     prefix = str(cfg.get("prefix", "")).strip().upper()
     if not _PREFIX_RE.match(prefix):
         raise ValueError("Prefix must be 1-20 chars of A-Z 0-9 _")
-    if not cfg.get("url") or not cfg.get("database"):
-        raise ValueError("URL and database are required")
+    adr = _addresses_in(cfg)
+    if not adr or not cfg.get("database"):
+        raise ValueError("An address and the database are required")
+    cfg = {**cfg, "url": adr[0]["url"], "addresses": adr}
     tables = {tf: str(t).strip() for tf, t in (cfg.get("tables") or {}).items() if tf in APP_TFS and str(t or "").strip()}
     if not tables and not cfg.get("live"):
         raise ValueError("Select a table for at least one timeframe (or a live provider)")
@@ -276,10 +352,11 @@ def save(cfg: dict) -> dict:
     others = [s for s in sources(enabled_only=False) if s.id != sid]
     if any(s.prefix == prefix for s in others):
         raise ValueError("This prefix is used by another source")
-    url = _url(cfg["url"])
-    password = _password({**cfg, "id": sid if cfg.get("id") else None}, url)
+    url = adr[0]["url"]
+    password = _password({**cfg, "id": sid if cfg.get("id") else None}, [a["url"] for a in adr])
     _insert({
         "id": sid, "name": str(cfg.get("name") or prefix)[:100], "prefix": prefix, "url": url,
+        "addresses": json.dumps(adr),
         "user": str(cfg.get("user") or "default"), "password_enc": encrypt(password),
         "database": str(cfg["database"]), "tables": json.dumps(tables),
         "columns": json.dumps(columns),
@@ -319,19 +396,33 @@ _COL_GUESS = {
 
 
 def _client(cfg: dict) -> ch.Client:
-    url = _url(cfg.get("url", ""))
-    return ch.Client(url, cfg.get("user") or "default", _password(cfg, url) or "", timeout=15)
+    adr = _addresses_in(cfg)
+    if not adr:
+        raise ValueError("Enter the ClickHouse server's address")
+    urls = [a["url"] for a in adr]
+    return ch.Failover(urls, cfg.get("user") or "default", _password(cfg, urls) or "", timeout=15,
+                       labels=[a["label"] for a in adr])
 
 
 def test_connection(cfg: dict) -> dict:
     c = _client(cfg)
+    # every address: which answer from here (one is enough; the first that answers is used)
+    reach = []
+    for k, x in enumerate(c.clients):
+        try:
+            x._request("SELECT 1", timeout=ch.Failover.PROBE)
+            reach.append({"url": x.url, "label": c.labels[k], "ok": True})
+        except ch.CHError as e:
+            reach.append({"url": x.url, "label": c.labels[k], "ok": False, "error": str(e)[:200]})
+    if not any(r["ok"] for r in reach):
+        raise ValueError("No address answers: " + "; ".join(f"{_where(r['url'], r['label'])}: {r['error']}" for r in reach))
     ver = c.query("SELECT version() AS v")[0]["v"]
     dbs = [r["name"] for r in c.query(
         "SELECT name FROM system.databases WHERE name NOT IN ('system','INFORMATION_SCHEMA','information_schema') ORDER BY name")]
     # A data source only reads: a user that can also write is worth a warning (its password is stored here). Not for
     # the engine's own ClickHouse (CH_URL with CH_USER): the collector writes there.
-    own = _url(cfg.get("url", "")) == _url(config.CH_URL) and (cfg.get("user") or "default") == config.CH_USER
-    return {"version": ver, "databases": dbs, "own": own, "can_write": None if own else _can_write(c)}
+    own = c.clients[0].url == _url(config.CH_URL).rstrip("/") and (cfg.get("user") or "default") == config.CH_USER
+    return {"version": ver, "databases": dbs, "own": own, "can_write": None if own else _can_write(c), "addresses": reach}
 
 
 _WRITE_GRANTS = re.compile(r"\bGRANT\b.*\b(ALL|INSERT|ALTER|CREATE|DROP|TRUNCATE|OPTIMIZE|SYSTEM|ACCESS MANAGEMENT)\b", re.I)

@@ -37,6 +37,15 @@ const FLOW_KINDS = [
   ['depth', 'Order book depth (±1 / 2 / 5 %)', 'book_depth', 'symbol, timestamp, percentage, notional (snapshots; the collector\'s book dataset)'],
   ['footprint', 'Footprint on history (takers\' volume per minute and price)', 'footprint_1m', 'symbol, timestamp, price, buy, sell (per minute and price; the collector\'s trades)'],
 ];
+const MAX_ADDRESSES = 4;   // engine/datasources.py: one ClickHouse on the local network, over a VPN, ...
+const host = (u) => u.replace(/^https?:\/\//, '');
+/** A source's addresses for the list: the one in use marked when there are several. */
+function addrText(d) {
+  const a = d.addresses?.length ? d.addresses : [{ url: d.url, label: '' }];
+  if (a.length === 1) return a[0].url;
+  return a.map(x => `${x.label ? x.label + ' ' : ''}${host(x.url)}${x.url === d.active ? ' (in use)' : ''}`).join(', ');
+}
+
 export function datasourceEditor(body, api) {
   const renderList = async () => {
     body.innerHTML = '';
@@ -50,7 +59,7 @@ export function datasourceEditor(body, api) {
       list.append(el('div', { class: 'ds-item' },
         el('span', { class: 'ds-pfx' }, d.prefix),
         el('div', { style: { flex: 1, minWidth: 0 } }, el('div', {}, d.name, d.enabled ? '' : el('span', { class: 'muted' }, ' (disabled)')),
-          el('div', { class: 'muted', style: { fontSize: '12px', overflowWrap: 'anywhere' } }, `${d.url} · ${d.user} · db: ${d.database} · ${Object.keys(d.tables).length} tables · live: ${d.live || 'none'}`)),
+          el('div', { class: 'muted', style: { fontSize: '12px', overflowWrap: 'anywhere' }, 'data-testid': 'ds-item-meta' }, `${addrText(d)} · ${d.user} · db: ${d.database} · ${Object.keys(d.tables).length} tables · live: ${d.live || 'none'}`)),
         el('button', { class: 'btn small', onclick: () => renderForm(d, data.timeframes) }, 'Edit'),
         el('button', { class: 'btn small danger', onclick: async () => {
           if (!window.confirm(`Delete source ${d.prefix}?`)) return;
@@ -65,14 +74,33 @@ export function datasourceEditor(body, api) {
     body.innerHTML = '';
     const isNew = !d;
     d = d || { name: '', prefix: '', url: '', user: 'default', database: '', tables: {}, columns: {}, live: '', enabled: true };
-    let host = d.url.replace(/^https?:\/\//, '').replace(/:\d+\/?$/, '');
-    let port = (/:(\d+)\/?$/.exec(d.url) || [])[1] || '8123';
+    // the server's addresses: the first preferred, the others tried in order when it does not answer (LAN, VPN, ...)
+    const addrs = (d.addresses?.length ? d.addresses : [{ url: d.url, label: '' }]).map(a => ({
+      scheme: a.url.startsWith('https') ? 'https' : 'http', host: host(a.url).replace(/:\d+\/?$/, ''),
+      port: (/:(\d+)\/?$/.exec(a.url) || [])[1] || '8123', label: a.label || '' }));
+    const addrBox = el('div', { class: 'ds-addrs', 'data-testid': 'ds-addresses', style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px', minWidth: 0 } });
+    const renderAddrs = () => {
+      addrBox.innerHTML = '';
+      addrs.forEach((a, i) => {
+        const set = (k) => (e) => { a[k] = e.target.value; };
+        addrBox.append(el('div', { class: 'ds-addr', style: { display: 'flex', gap: '6px', alignItems: 'center', width: '100%' } },
+          el('select', { onchange: set('scheme'), 'aria-label': 'Scheme' }, ['http', 'https'].map(s => el('option', { value: s, selected: a.scheme === s }, s))),
+          el('input', { value: a.host, placeholder: i ? 'another address, e.g. the VPN one' : '10.0.0.5 or clickhouse.local', oninput: set('host'),
+            'data-testid': i ? `ds-host-${i}` : 'ds-host', 'aria-label': `Address ${i + 1}` }),
+          el('input', { value: a.port, style: { maxWidth: '80px' }, oninput: set('port'), 'aria-label': 'Port', 'data-testid': `ds-port-${i}` }),
+          el('input', { value: a.label, placeholder: i ? 'VPN' : 'LAN', maxlength: 30, style: { maxWidth: '110px' }, oninput: set('label'),
+            title: 'A name for this address (optional): the status says which one is in use', 'data-testid': `ds-label-${i}` }),
+          addrs.length > 1 ? el('button', { class: 'btn ghost icon', title: 'Remove this address', html: '&times;', 'data-testid': `ds-addr-remove-${i}`,
+            onclick: () => { addrs.splice(i, 1); renderAddrs(); } }) : null));
+      });
+      if (addrs.length < MAX_ADDRESSES) addrBox.append(el('button', { class: 'btn small ghost', 'data-testid': 'ds-addr-add',
+        onclick: () => { addrs.push({ scheme: 'http', host: '', port: '8123', label: '' }); renderAddrs(); addrBox.querySelector(`[data-testid=ds-host-${addrs.length - 1}]`)?.focus(); } }, '+ Add address'));
+      addrBox.append(el('div', { class: 'help' }, `The same ClickHouse at up to ${MAX_ADDRESSES} addresses (e.g. on your local network and over a VPN): the first that answers is used, an earlier one again when it answers. Adding an address asks for the password again.`));
+    };
+    renderAddrs();
     const f = {
       name: el('input', { value: d.name, placeholder: 'Binance Futures' }),
       prefix: el('input', { value: d.prefix, placeholder: 'BINANCE', style: { textTransform: 'uppercase' }, 'data-testid': 'ds-prefix' }),
-      scheme: el('select', {}, el('option', { value: 'http', selected: !d.url.startsWith('https') }, 'http'), el('option', { value: 'https', selected: d.url.startsWith('https') }, 'https')),
-      host: el('input', { value: host, placeholder: '10.0.0.5 or clickhouse.local', 'data-testid': 'ds-host' }),
-      port: el('input', { value: port, style: { maxWidth: '90px' } }),
       user: el('input', { value: d.user, 'data-testid': 'ds-user' }),
       password: el('input', { type: 'password', placeholder: d.has_password ? '•••••• (type to change)' : '', autocomplete: 'new-password', 'data-testid': 'ds-password' }),
       live: el('select', {}, [['', 'None (ClickHouse only)'], ['binance-futures', 'Binance USDT-M Futures'], ['binance-spot', 'Binance Spot'], ['binance-coinm', 'Binance COIN-M Futures']].map(([v, l]) => el('option', { value: v, selected: v === (d.live || '') }, l))),
@@ -111,10 +139,11 @@ export function datasourceEditor(body, api) {
       flowBox.append(el('div', { class: 'table-wrap' }, tb));
     }
 
-    const conn = () => ({
-      id: d.id, url: `${f.scheme.value}://${f.host.value.trim()}:${f.port.value.trim() || 8123}`, user: f.user.value,
-      password: f.password.value || (d.id ? undefined : ''), database: f.database.value,
-    });
+    const conn = () => {
+      const list = addrs.filter(a => a.host.trim()).map(a => ({ url: `${a.scheme}://${a.host.trim()}:${String(a.port).trim() || 8123}`, label: a.label.trim() }));
+      return { id: d.id, url: list[0]?.url || '', addresses: list, user: f.user.value,
+      password: f.password.value || (d.id ? undefined : ''), database: f.database.value };
+    };
     let allTables = null; // [{table, kind, ohlc}] from the last scan: suggestions for the table inputs
     const tableList = el('datalist', { id: 'ds-table-list' });
     const fillTableList = () => {
@@ -148,6 +177,8 @@ export function datasourceEditor(body, api) {
         const r = await api.test(conn());
         status.innerHTML = '';
         status.append(el('div', { class: 'ok-box' }, `✓ Connected · ClickHouse ${r.version} · ${r.databases.length} databases`));
+        if ((r.addresses || []).length > 1) status.append(el('ul', { class: 'ds-reach', 'data-testid': 'ds-reach' }, r.addresses.map(a =>
+          el('li', { class: a.ok ? 'up' : 'muted' }, `${a.ok ? '✓' : '✗'} ${a.label ? a.label + ' ' : ''}${host(a.url)}: ${a.ok ? 'answers from here' : `does not answer from here (${a.error})`}`))));
         // a data source only reads (not the engine's own ClickHouse, where the collector writes)
         if (r.can_write) status.append(el('div', { class: 'warn-box', 'data-testid': 'ds-can-write' }, 'This user can also write to this ClickHouse. A data source only reads: a read-only user (readonly = 1, or SELECT grants only) limits the harm if its password leaks.'));
         const cur = f.database.value;
@@ -184,7 +215,7 @@ export function datasourceEditor(body, api) {
       el('div', { class: 'form-grid' },
         el('label', {}, 'Name'), f.name,
         el('label', {}, 'Symbol prefix'), f.prefix,
-        el('label', {}, 'Server (IP/host)'), el('div', { style: { display: 'flex', gap: '6px' } }, f.scheme, f.host, f.port),
+        el('label', {}, 'Server addresses'), addrBox,
         el('label', {}, 'User'), f.user,
         el('label', {}, 'Password'), f.password,
         el('label', {}, ''), el('div', {}, el('button', { class: 'btn', 'data-testid': 'ds-test', onclick: test }, 'Test connection')),

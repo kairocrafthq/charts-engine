@@ -30,7 +30,10 @@ def _source(cfg):
     if not isinstance(cfg, dict) or not cfg.get('url') or not cfg.get('cols'):
         raise spec.SpecError('source is required')
     s = market.Source(cfg)
-    return _sources.setdefault(s.key, s)
+    old = _sources.setdefault(s.key, s)
+    # the caches stay with the source; its address (LAN / VPN: the engine sends the one that answers) and password follow
+    old.url, old._auth = s.url, s._auth
+    return old
 
 
 def _time(v, what):

@@ -59,7 +59,8 @@ class Source:
             etf = {'1D': '1d', '1W': '1w'}.get(app_tf, app_tf)
             if etf in TF_SEC:
                 self.native[etf] = table
-        self.key = json.dumps([self.prefix, self.url, cfg['user'], self.db, cfg.get('tables'), self.recent, self.cols, self.live, self.flow],
+        # the caches' key: not the address (one ClickHouse at several addresses, LAN / VPN: the same data)
+        self.key = json.dumps([self.prefix, cfg['user'], self.db, cfg.get('tables'), self.recent, self.cols, self.live, self.flow],
                               sort_keys=True)
 
     def query(self, sql, params=None, timeout=120):
