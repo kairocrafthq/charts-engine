@@ -85,7 +85,7 @@ class Source:
         adr = addresses(cfg)
         urls = [_url(a["url"]).rstrip("/") for a in adr]
         self.client = ch.Failover(urls, cfg["user"], cfg.get("password", ""), labels=[a.get("label") or "" for a in adr],
-                                  on_switch=self._switched)
+                                  on_switch=self._switched, server=cfg.get("server") or "")
         keep = _active.get(self.id)
         if keep and keep[0] == urls:
             self.client.i, self.client.verified = keep[1], keep[2]
@@ -191,7 +191,7 @@ def _decode_rows(rows: list[dict]) -> list[dict]:
             "password": pw, "database": r["database"], "tables": json.loads(r["tables"] or "{}"),
             "columns": json.loads(r["columns"] or "{}"), "live": r["live"], "recent": r.get("recent") or "",
             "flow": _json_obj(r.get("flow")), "categories": _json_obj(r.get("categories")), "enabled": bool(int(r["enabled"])), "sort": int(r["sort"]),
-            "addresses": _json_list(r.get("addresses")),
+            "addresses": _json_list(r.get("addresses")), "server": r.get("server") or "",
         })
     return out
 
@@ -354,9 +354,16 @@ def save(cfg: dict) -> dict:
         raise ValueError("This prefix is used by another source")
     url = adr[0]["url"]
     password = _password({**cfg, "id": sid if cfg.get("id") else None}, [a["url"] for a in adr])
+    server = ""
+    if len(adr) > 1:   # several addresses: one server (checked on the ones that answer now; the others when used)
+        reach = _reach(ch.Failover([a["url"] for a in adr], str(cfg.get("user") or "default"), password,
+                                   labels=[a["label"] for a in adr]))
+        if not any(r["ok"] for r in reach):
+            raise ValueError("No address answers: " + "; ".join(f"{_where(r['url'], r['label'])}: {r['error']}" for r in reach))
+        server = _one_server(reach)
     _insert({
         "id": sid, "name": str(cfg.get("name") or prefix)[:100], "prefix": prefix, "url": url,
-        "addresses": json.dumps(adr),
+        "addresses": json.dumps(adr), "server": server,
         "user": str(cfg.get("user") or "default"), "password_enc": encrypt(password),
         "database": str(cfg["database"]), "tables": json.dumps(tables),
         "columns": json.dumps(columns),
@@ -404,18 +411,44 @@ def _client(cfg: dict) -> ch.Client:
                        labels=[a["label"] for a in adr])
 
 
+def _reach(c: "ch.Failover") -> list[dict]:
+    """Every address: whether it answers from the engine, and which ClickHouse server it is."""
+    out = []
+    for k, x in enumerate(c.clients):
+        try:
+            try:
+                sid = ch.server_id(x, ch.Failover.PROBE)
+            except ch.CHError as e:   # a ClickHouse without serverUUID() (before 20.x): answers, identity unknown
+                if str(e).startswith("Connection error"):
+                    raise
+                x._request("SELECT 1", timeout=ch.Failover.PROBE)
+                sid = ""
+            out.append({"url": x.url, "label": c.labels[k], "ok": True, "server": sid})
+        except ch.CHError as e:
+            out.append({"url": x.url, "label": c.labels[k], "ok": False, "error": str(e)[:200]})
+    return out
+
+
+def _one_server(reach: list[dict]) -> str:
+    """The addresses that answer must be one ClickHouse server (the engine moves between them as if they were):
+    another server's data would mix with this one's. Its serverUUID()."""
+    ids = [r for r in reach if r["ok"]]
+    first = ids[0]
+    other = [r for r in ids[1:] if r["server"] != first["server"]]
+    if other:
+        raise ValueError(f"{', '.join(_where(r['url'], r['label']) for r in other)} is another ClickHouse server than "
+                         f"{_where(first['url'], first['label'])}: the addresses of a source must reach the same server "
+                         "(add another server as its own data source)")
+    return first["server"]
+
+
 def test_connection(cfg: dict) -> dict:
     c = _client(cfg)
     # every address: which answer from here (one is enough; the first that answers is used)
-    reach = []
-    for k, x in enumerate(c.clients):
-        try:
-            x._request("SELECT 1", timeout=ch.Failover.PROBE)
-            reach.append({"url": x.url, "label": c.labels[k], "ok": True})
-        except ch.CHError as e:
-            reach.append({"url": x.url, "label": c.labels[k], "ok": False, "error": str(e)[:200]})
+    reach = _reach(c)
     if not any(r["ok"] for r in reach):
         raise ValueError("No address answers: " + "; ".join(f"{_where(r['url'], r['label'])}: {r['error']}" for r in reach))
+    _one_server(reach)
     ver = c.query("SELECT version() AS v")[0]["v"]
     dbs = [r["name"] for r in c.query(
         "SELECT name FROM system.databases WHERE name NOT IN ('system','INFORMATION_SCHEMA','information_schema') ORDER BY name")]

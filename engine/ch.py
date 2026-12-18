@@ -70,6 +70,12 @@ class Client:
         self._request(f"INSERT INTO {table} FORMAT JSONEachRow", body=body)
 
 
+def server_id(c: Client, timeout: float | None = None) -> str:
+    """The ClickHouse server's identity (serverUUID(), kept in its data folder): the same at every address of one
+    server, another for another server (a replica too)."""
+    return c._request("SELECT serverUUID()", timeout=timeout).decode().strip()
+
+
 class Failover(Client):
     """One ClickHouse reached at several addresses (on the local network, over a VPN, ...): the first that answers,
     kept while it answers. When it stops answering the addresses are tried in their order (a short probe each); a
@@ -79,12 +85,13 @@ class Failover(Client):
     REPREFER = 300     # s: how often an earlier address is tried again while a later one is used
 
     def __init__(self, urls: list[str], user: str, password: str, timeout: float = 60, labels: list[str] | None = None,
-                 on_switch=None):
+                 on_switch=None, server: str = ""):
         super().__init__(urls[0], user, password, timeout)
         self.clients = [Client(u, user, password, timeout) for u in urls]
         self.labels = list(labels or [""] * len(urls))
         self.i = 0
         self.on_switch = on_switch
+        self.server = server    # the ClickHouse's serverUUID() when saved: another server at an address is not used
         self._checked = 0.0
         self.verified = False   # the address in use answered once (before: tried in order with a short probe each)
         self.ok_at = self.err_at = 0.0
@@ -105,8 +112,10 @@ class Failover(Client):
 
     def _probe(self, j: int) -> bool:
         try:
-            self.clients[j]._request("SELECT 1", timeout=self.PROBE)
-            return True
+            if not self.server:
+                self.clients[j]._request("SELECT 1", timeout=self.PROBE)
+                return True
+            return server_id(self.clients[j], self.PROBE) == self.server
         except CHError:
             return False
 

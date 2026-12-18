@@ -18,6 +18,8 @@ It also runs what needs that history around the clock:
   the market data you already store: any tables or views and column names, one data source per market, a read-only
   user. A data source's ClickHouse can have up to 4 addresses (e.g. on your local network and over a VPN): the first
   that answers is used, an earlier one again once it answers; the status shows which one, the Activity each change.
+  Every address must reach the same server (its `serverUUID()`, checked on test, save and before a switch): another
+  ClickHouse is its own data source.
 - **Collector**: downloads Binance USDT-M futures history into your ClickHouse, and optionally COIN-M futures and the
   options BVOL volatility index. It uses Binance Vision's public archive, the REST API and the live streams, and stays
   within a share of your IP address's API limits. Other sources (1m bars, each in its own database and data source):

@@ -26,7 +26,12 @@ class Net:
         self.calls.append((url, sql, timeout))
         if url not in self.up:
             raise ch.CHError("Connection error: [Errno 111] Connection refused")
+        if "serverUUID" in sql:
+            return (SERVERS.get(url, "uuid-home") + "\n").encode()
         return b'{"data": [{"v": 1}]}'
+
+
+SERVERS = {}   # url -> serverUUID() (default: the same server)
 
 
 def make(up, urls=(LAN, VPN, TS), on_switch=None):
@@ -79,6 +84,27 @@ class TestFailover(unittest.TestCase):
         with self.assertRaises(ch.CHError):
             fo.query("SELECT * FROM x")
         self.assertEqual(fo.url, LAN)
+
+
+class TestOneServer(unittest.TestCase):
+    def tearDown(self):
+        SERVERS.clear()
+
+    def test_another_server_is_not_used(self):
+        SERVERS[VPN] = "uuid-other"                      # the VPN address reaches another ClickHouse
+        fo, net = make({VPN, TS})
+        fo.server = "uuid-home"
+        fo.query("SELECT 1")
+        self.assertEqual(fo.url, TS)                      # skipped VPN: another server's data would mix in
+
+    def test_save_and_test_refuse_mixed_servers(self):
+        reach = [{"url": LAN, "label": "LAN", "ok": True, "server": "a"}, {"url": VPN, "label": "VPN", "ok": True, "server": "b"},
+                 {"url": TS, "label": "", "ok": False, "error": "x"}]
+        with self.assertRaises(ValueError) as e:
+            datasources._one_server(reach)
+        self.assertIn("VPN (10.8.0.12:8123) is another ClickHouse server than LAN (192.168.10.12:8123)", str(e.exception))
+        reach[1]["server"] = "a"
+        self.assertEqual(datasources._one_server(reach), "a")
 
 
 class TestAddresses(unittest.TestCase):
