@@ -21,13 +21,13 @@ import { smartFibSteps, snapTop, snapBottom } from '../static/js/smartfib.js';
 const TIMEOUT_MS = 3000;
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-// Classic-script bundle of indicators.js + script.js (imports/exports stripped)
+// Classic-script bundle of indicators.js, the v5 / v6 format's compiler and runtime, script.js (imports/exports stripped)
 function toClassic(src) {
   return src.replace(/^import .*$/gm, '').replace(/^export (?=(async )?function|const|let|class)/gm, '');
 }
 const bundleSrc =
-  toClassic(fs.readFileSync(path.join(here, '../static/js/indicators.js'), 'utf8')) + '\n' +
-  toClassic(fs.readFileSync(path.join(here, '../static/js/script.js'), 'utf8')) + '\n' +
+  ['indicators.js', 'compat.js', 'compatrt.js', 'script.js']
+    .map(f => toClassic(fs.readFileSync(path.join(here, '../static/js', f), 'utf8'))).join('\n') + '\n' +
   `globalThis.__run = function (code, barsJson, inputsJson, envJson) {
      const r = runScript(code, JSON.parse(barsJson), JSON.parse(inputsJson), undefined, JSON.parse(envJson));
      return JSON.stringify(r);

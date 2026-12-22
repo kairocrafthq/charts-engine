@@ -264,7 +264,7 @@ export const INDICATORS = {
   volume: {
     name: 'Volume', short: 'Vol', overlay: true, volume: true,
     params: [P('ma', 'MA length (0=off)', 20)],
-    plots: [{ k: 'vol', l: 'Vol', c: '#26a69a80', c2: '#ef535080', kind: 'histogram' }, L('ma', 'MA', '#ffa726', { w: 1 })],
+    plots: [{ k: 'vol', l: 'Vol', c: '#0097a780', c2: '#ab03c880', kind: 'histogram' }, L('ma', 'MA', '#ffa726', { w: 1 })],
     calc: (b, p) => {
       const v = b.map(x => x.volume);
       return { vol: v, ma: p.ma > 0 ? sma(v, p.ma) : v.map(() => null), _up: b.map(x => x.close >= x.open) };

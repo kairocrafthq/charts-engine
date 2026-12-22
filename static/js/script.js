@@ -3,6 +3,8 @@
 // Series are plain arrays aligned with bars (null = na). See docs/CHARTSCRIPT.md.
 
 import { sma, ema, wma, rma, src } from './indicators.js';
+import { isCompat } from './compat.js';
+import { compatRun } from './compatrt.js';
 
 export const TEMPLATE = `// ChartScript: JavaScript with a series-based API. Series are arrays aligned to bars.
 indicator('My Indicator', { overlay: true })
@@ -83,6 +85,8 @@ mathApi.sum = (...xs) => xs.reduce((a, b) => a + b, 0);
  * (the host fetches them and runs again).
  */
 export function runScript(code, bars, inputValues = {}, evaluator = defaultEvaluator, env = {}) {
+  // a script in the v5 / v6 format of other platforms (//@version=5 or 6): compiled and run bar by bar (compat.js)
+  if (isCompat(code)) return compatRun(code, bars, inputValues, env);
   const out = { meta: { name: 'Custom', overlay: false }, inputs: [], plots: [], hlines: [], shapes: [], fills: [], requests: [] };
   const usedKeys = new Set();
   const keyFor = (title, prefix) => {

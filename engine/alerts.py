@@ -202,6 +202,32 @@ def _smartfib_htf(tf: str) -> list[str]:
     return [t for t in ("15m", "1h", "4h", "1D", "1W") if t in market.TIMEFRAMES and market.TIMEFRAMES[t] >= 4 * sec][:2]
 
 
+def script_symbol(raw: str, chart_symbol: str) -> str | None:
+    """A symbol as a script names it ("BTCUSDT", "BINANCE:BTCUSDT", "binance:btcusdt") -> a symbol key of the market
+    (as the browser's app.js resolveSymbol): the key itself, else by name, on the source the prefix names, else on the
+    chart symbol's source, else the first."""
+    s = str(raw).strip()
+    syms = market.symbols()
+    keys = [x["symbol"] for x in syms]
+    if s in keys:
+        return s
+    low = s.lower()
+    for k in keys:
+        if k.lower() == low:
+            return k
+    pre, name = (s.split(":", 1)[0].lower(), s.split(":", 1)[1].upper()) if ":" in s else ("", s.upper())
+    named = [x for x in syms if x["name"].upper() == name]
+    if pre:
+        for x in named:
+            if x["source"].lower().startswith(pre):
+                return x["symbol"]
+    chart_src = chart_symbol.split(":", 1)[0] if ":" in chart_symbol else ""
+    for x in named:
+        if x["source"] == chart_src:
+            return x["symbol"]
+    return named[0]["symbol"] if named else None
+
+
 def _indicator_plots(alert: dict, raw_bars: list[list], depth: int = 0) -> dict | None:
     spec = alert["spec"]
     req = {"params": spec.get("params") or {}, "tz": int(spec.get("tz", 0))}
@@ -218,7 +244,8 @@ def _indicator_plots(alert: dict, raw_bars: list[list], depth: int = 0) -> dict 
         if not sc:
             return None
         tf = alert["tf"]
-        env = {"tf": tf, "tfSec": market.TIMEFRAMES[tf], "tfSecs": market.TIMEFRAMES, "htf": {}}
+        env = {"tf": tf, "tfSec": market.TIMEFRAMES[tf], "tfSecs": market.TIMEFRAMES, "htf": {},
+               "symbol": alert["symbol"], "tzOffset": int(spec.get("tz", 0))}
         req.update(kind="custom", code=sc["code"], env=env)
         for _ in range(4):
             res = jsrunner.compute(req, raw_bars)
@@ -233,6 +260,15 @@ def _indicator_plots(alert: dict, raw_bars: list[list], depth: int = 0) -> dict 
                         else None)
                     if env["flow"][kind] is None:
                         raise ValueError(f"derivative(): unknown data {kind}")
+                    continue
+                if str(htf).startswith("sym:"):   # another symbol's bars (request.security() of the v5 / v6 format)
+                    raw, _, otf = str(htf)[4:].rpartition("@")
+                    key = script_symbol(raw, alert["symbol"])
+                    if not key:
+                        raise ValueError(f'request.security(): the symbol "{raw}" is not available')
+                    if otf not in market.TIMEFRAMES:
+                        raise ValueError(f"request.security(): unknown timeframe {otf}")
+                    env["htf"][htf] = market.recent_bars(key, otf, 1500)
                     continue
                 if htf not in market.TIMEFRAMES:
                     raise ValueError(f"security(): unknown timeframe {htf}")

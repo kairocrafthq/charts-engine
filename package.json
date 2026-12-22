@@ -1,6 +1,6 @@
 {
   "name": "charts-engine",
-  "version": "1.0.16",
+  "version": "1.0.17",
   "private": true,
   "type": "module",
   "description": "Kairocraft Charts User Engine: market data, screener, backtests and alerts for the Premium plan"
