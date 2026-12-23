@@ -69,7 +69,7 @@ def simulate(o, h, l, first, lsig, ssig, sides_on,
     side_o = np.empty(n, np.int8); ei_o = np.empty(n, np.int64); xi_o = np.empty(n, np.int64)
     ep_o = np.empty(n); xp_o = np.empty(n); rs_o = np.empty(n, np.int8)
     m = 0
-    pos = 0; e = -1; px = 0.0; stop = np.nan; tp = np.nan; liq = np.nan; best = 0.0; sk_i = 0
+    pos = 0; e = -1; px = 0.0; stop = np.nan; tp = np.nan; liq = np.nan; best = 0.0
     pend = 0; pend_px = 0.0; pend_until = -1; pend_type = 0; pend_k = -1
     # the first signal candle is the window's first candle, so the first possible entry is the open after it
     # (as the Node engine: no entry from a warm-up candle's signal)
@@ -117,11 +117,9 @@ def simulate(o, h, l, first, lsig, ssig, sides_on,
             if pos == 1:
                 stop = _level(px, True, True, lsk if lsk < TRAIL else (PCT if lsk == TRAIL else ATR), lsv, lsatr[k])
                 tp = _level(px, True, False, ltk, ltv, ltatr[k])
-                sk_i = lsk
             else:
                 stop = _level(px, False, True, ssk if ssk < TRAIL else (PCT if ssk == TRAIL else ATR), ssv, ssatr[k])
                 tp = _level(px, False, False, stk, stv, statr[k])
-                sk_i = ssk
             best = px
             liq = np.nan
             if lev > 1.0:

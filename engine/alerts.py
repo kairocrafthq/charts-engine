@@ -27,7 +27,6 @@ bar is checked on every pass; an alert fires at most once per bar (last_fired).
 import bisect
 import json
 import math
-import sys
 import threading
 import time
 import traceback
@@ -704,7 +703,7 @@ def _run_strategy_alerts(lst: list[dict]) -> int:
         except Exception as e:
             events.log("alerts.error", f"A strategy alert could not be checked: {e}", level="error", alert=a["id"])
             continue
-        events, new_state, changed, last = [], {}, False, a["last_bar"]
+        hits, new_state, changed, last = [], {}, False, a["last_bar"]
         want = set(sp.get("events") or [])
         side = lambda x: "Long" if x > 0 else "Short"
         for name, r in res.items():
@@ -719,14 +718,14 @@ def _run_strategy_alerts(lst: list[dict]) -> int:
                 prev = old.get("open") or {}
                 for t in r["trades"]:
                     if "entry" in want and t["entry_ts"] != prev.get("entry_ts"):
-                        events.append((t["entry_ts"], t["entry_px"], f"{side(t['side'])} entry {name} at {_px(t['entry_px'])}"
+                        hits.append((t["entry_ts"], t["entry_px"], f"{side(t['side'])} entry {name} at {_px(t['entry_px'])}"
                                        f" · stop {_px(t.get('stop'))} · TP {_px(t.get('tp'))}"))
                     if "exit" in want:
-                        events.append((t["exit_ts"], t["exit_px"], f"{side(t['side'])} exit {name} at {_px(t['exit_px'])} "
+                        hits.append((t["exit_ts"], t["exit_px"], f"{side(t['side'])} exit {name} at {_px(t['exit_px'])} "
                                        f"({(t.get('reason') or '').upper() or 'exit'}): {t['net']:+.2f}"))
                 op = r.get("open")
                 if op and "entry" in want and op["entry_ts"] != prev.get("entry_ts"):
-                    events.append((op["entry_ts"], op["entry_px"], f"{side(op['side'])} entry {name} at {_px(op['entry_px'])}"
+                    hits.append((op["entry_ts"], op["entry_px"], f"{side(op['side'])} entry {name} at {_px(op['entry_px'])}"
                                    f" · stop {_px(op.get('stop'))} · TP {_px(op.get('tp'))}"))
                 new_state[name] = {"resume": r["resume"], "last": r["last_ts"],
                                    "open": {"side": op["side"], "entry_ts": op["entry_ts"]} if op else None}
@@ -736,16 +735,16 @@ def _run_strategy_alerts(lst: list[dict]) -> int:
                 new_state[name] = old
         if not changed and sp == a["spec"]:
             continue
-        events.sort(key=lambda e: e[0])
+        hits.sort(key=lambda e: e[0])
         a = {**a, "spec": {**sp, "state": new_state}}
         head = f"Strategy {sp['name']} ({a['tf']})"
-        lines = [e[2] for e in events]
+        lines = [e[2] for e in hits]
         msg = (a["message"] + "\n" if a["message"] else "") + head + ": " + (
             "\n".join(lines[:20]) + (f"\n… and {len(lines) - 20} more" if len(lines) > 20 else ""))
-        fired = [(events[-1][0], events[-1][1])] if events else []
+        fired = [(hits[-1][0], hits[-1][1])] if hits else []
         sym = a["symbol"]
-        if events and len(sp["symbols"]) > 1:
-            first = events[-1][2].split(" ")[2]
+        if hits and len(sp["symbols"]) > 1:
+            first = hits[-1][2].split(" ")[2]
             sym = next((x for x in sp["symbols"] if x.rpartition(":")[2] == first), sym)
         total += _finish(a, fired, last, False, msg, sym, {"title": head, "events": lines})
     return total

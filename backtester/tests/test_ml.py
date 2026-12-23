@@ -11,7 +11,7 @@ import numpy as np
 
 from backtestengine import data
 from bt import spec as bts
-from ml import dataset, folds, jobs, metrics, models, spec, store, train
+from ml import dataset, folds, jobs, models, spec, store, train
 
 H = 3_600_000
 

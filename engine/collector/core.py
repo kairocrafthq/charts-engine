@@ -13,7 +13,6 @@ websockets (no weight). It starts only with the engine licensed and the collecto
 import collections
 import json
 import threading
-import sys
 import time
 import traceback
 from datetime import datetime, timedelta, timezone

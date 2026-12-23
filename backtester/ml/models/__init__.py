@@ -9,6 +9,7 @@
 
 Every type is scored the same way (ml/train.py): walk-forward out-of-sample, permutation importance.
 """
+import importlib
 import math
 
 from bt.spec import SpecError
@@ -75,8 +76,10 @@ class Base:
 
 def _load():
     if not _TYPES:
-        from . import linear, trees, knn, regime, search  # noqa: F401  (they register themselves)
+        for m in ('linear', 'trees', 'knn', 'regime', 'search'):   # they register themselves
+            importlib.import_module(f'{__name__}.{m}')
         try:   # PyTorch: in the ML image only
-            from . import deep, rl  # noqa: F401
+            for m in ('deep', 'rl'):
+                importlib.import_module(f'{__name__}.{m}')
         except ImportError:
             pass

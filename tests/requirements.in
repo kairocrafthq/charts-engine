@@ -1,2 +1,4 @@
-# the engine unit tests (.github/workflows/tests.yml, images.yml): only cryptography (engine/secretbox.py) beyond the standard library
+# the engine unit tests (.github/workflows/tests.yml, images.yml): cryptography (engine/secretbox.py) beyond the standard library, and pyflakes for CI
 cryptography>=50,<51
+# a pyflakes pass in CI (unused names, undefined names, a local shadowing a module): .github/workflows/tests.yml
+pyflakes==4.1.0

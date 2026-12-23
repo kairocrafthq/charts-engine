@@ -1,7 +1,6 @@
 """engine/events.py: the JSON log line, secrets masked, the kept events within LOG_RETENTION_DAYS."""
 import io
 import json
-import os
 import tempfile
 import time
 import unittest

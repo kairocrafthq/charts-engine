@@ -5,7 +5,6 @@ Symbols are exposed as PREFIX:SYMBOL (e.g. BINANCE:BTCUSDT) so several sources c
 Passwords are stored encrypted (engine/secretbox.py: Fernet with SECRET_KEY, kept outside the data volume).
 """
 import json
-import os
 import re
 import threading
 import time

@@ -14,7 +14,6 @@ the owner mailed; after a longer silence the new fingerprint is taken (a move or
 """
 import hashlib
 import secrets
-import sys
 import threading
 import time
 import urllib.request
@@ -29,13 +28,6 @@ PRODUCT = "charts"
 @cloudrpc.passthrough
 class LicenceError(Exception):
     pass
-
-
-# ================================================================ the cloud: keys, issuing, state, events
-
-
-_state_cache: dict[str, tuple[float, str, dict]] = {}
-_state_lock = threading.Lock()
 
 
 # ================================================================ the engine: the token, its checks, the renewal loop

@@ -1,7 +1,8 @@
 """Minimal ClickHouse HTTP client (stdlib only). Uses server-side query parameters ({name:Type})
 so user input is never interpolated into SQL.
 
-`app` is the connection to the application database (users, drawings, alerts ...) configured in .env.
+`app` is the connection to the engine's own database (CH_APP_DB: the screener's caches); the users' definitions
+come from the cloud (cloudrpc.py).
 Market data sources are separate Client instances configured in the UI (see datasources.py)."""
 import base64
 import json

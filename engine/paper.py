@@ -18,7 +18,6 @@ fees, margin and liquidation; a % of equity is a % of the account's balance at t
 position is kept in the state (`acct`: entry_ts, side, qty, usd). Pausing, restarting, deleting or moving the strategy
 to another account closes its open positions on the account at the last price.
 """
-import sys
 import threading
 import time
 import traceback
@@ -104,7 +103,6 @@ def step(p: dict, uid: str) -> None:
             return {"entry_ts": entry_ts, "side": side, "qty": 0, "usd": 0, "error": str(e)}
 
     new_state, new_trades, events = {}, [], []
-    tf = p["strategy"].get("tf")
     pending = []   # (name, r) with status ok: trades are sized in the order of their entries
     for name, r in res.items():
         if r.get("status") == "ok":

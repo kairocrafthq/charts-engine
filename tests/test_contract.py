@@ -4,8 +4,10 @@ import json
 import pathlib
 import unittest
 
-import server  # noqa: F401 (imports every module that registers a cloud function)
+import server  # imports every module that registers a cloud function
 from engine import cloudrpc
+
+assert server   # imported for its side effect
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONTRACT = json.loads((ROOT / "rpc_contract.json").read_text())

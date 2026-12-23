@@ -1,6 +1,5 @@
 """Watchlist alerts (backend/alerts.py _run_watchlist_alerts, roadmap 20).
 Run from the repo root: python3 -m unittest tests/test_alert_watchlist.py"""
-import time
 import unittest
 from unittest import mock
 

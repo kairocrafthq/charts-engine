@@ -24,6 +24,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: dependencies (locked, with their hashes)
         run: python3 -m pip install -q --require-hashes -r tests/requirements.txt
+      - name: pyflakes (undefined or unused names, a local shadowing a module)
+        run: python3 -m pyflakes engine server.py backtester tools tests
       - name: unit tests
         run: python3 -m unittest discover -s tests -t . -v
       - name: the installer and the release bundle
