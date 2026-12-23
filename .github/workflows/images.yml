@@ -50,7 +50,7 @@ jobs:
       attestations: write
     strategy:
       matrix:
-        image: [engine, jsworker, backtester]
+        image: [engine, jsworker, backtester, ml]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
       - name: version, the commit's time
@@ -130,7 +130,7 @@ jobs:
           v="${GITHUB_REF_NAME#v}"
           python3 tools/release_bundle.py --version "$v" --repo "$GITHUB_REPOSITORY" \
             --image "engine=$(cat digests/engine)" --image "jsworker=$(cat digests/jsworker)" \
-            --image "backtester=$(cat digests/backtester)" --out dist
+            --image "backtester=$(cat digests/backtester)" --image "ml=$(cat digests/ml)" --out dist
       - name: build provenance (GitHub, SLSA)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8   # v4.2.2
         with:
@@ -157,7 +157,7 @@ jobs:
             echo
             echo "Images (pinned by digest in the release's docker-compose.yml):"
             echo
-            for i in engine jsworker backtester; do echo "- \`$(cat "digests/$i")\`"; done
+            for i in engine jsworker backtester ml; do echo "- \`$(cat "digests/$i")\`"; done
             echo
             echo "SHA256SUMS:"
             echo

@@ -9,7 +9,7 @@ The tar.gz is deterministic (sorted names, owner 0, the mtime SOURCE_DATE_EPOCH,
 commit and images give the same sha256.
 
   python3 tools/release_bundle.py --version 1.0.0 --repo kairocrafthq/charts-engine \\
-    --image engine=ghcr.io/kairocrafthq/charts-engine@sha256:… --image jsworker=… --image backtester=… --out dist
+    --image engine=ghcr.io/kairocrafthq/charts-engine@sha256:… --image jsworker=… --image backtester=… --image ml=… --out dist
 """
 import argparse
 import gzip
@@ -23,7 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ("docker-compose.yml", "Caddyfile", "Caddyfile.lan", "tailscale-serve.json", ".env.example")
 NOTICES = ("LICENSE", "THIRD-PARTY-NOTICES.md")   # from the repository's root: the terms go with every copy
-IMAGE_LINE = re.compile(r"^(\s*image:\s*)\$\{IMAGE_PREFIX:-[^}]+\}-(engine|jsworker|backtester):\$\{VERSION:-latest\}\s*$", re.M)
+IMAGES = ("engine", "jsworker", "backtester", "ml")
+IMAGE_LINE = re.compile(r"^(\s*image:\s*)\$\{IMAGE_PREFIX:-[^}]+\}-(engine|jsworker|backtester|ml):\$\{VERSION:-latest\}\s*$", re.M)
 
 
 def compose(images: dict) -> str:
@@ -34,8 +35,8 @@ def compose(images: dict) -> str:
         seen.add(m.group(2))
         return m.group(1) + images[m.group(2)]
     s = IMAGE_LINE.sub(sub, s)
-    if seen != {"engine", "jsworker", "backtester"}:
-        raise SystemExit(f"docker-compose.yml: image lines not found for {sorted({'engine', 'jsworker', 'backtester'} - seen)}")
+    if seen != set(IMAGES):
+        raise SystemExit(f"docker-compose.yml: image lines not found for {sorted(set(IMAGES) - seen)}")
     return s
 
 
@@ -61,7 +62,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--image", action="append", required=True, help="name=reference (engine, jsworker, backtester)")
+    ap.add_argument("--image", action="append", required=True, help="name=reference (engine, jsworker, backtester, ml)")
     ap.add_argument("--out", default="dist")
     a = ap.parse_args()
     images = dict(x.split("=", 1) for x in a.image)

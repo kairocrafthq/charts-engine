@@ -40,6 +40,7 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://charts.kairocraft.io}
       CLOUD_PUBLIC_URL: ${CLOUD_PUBLIC_URL:-https://charts.kairocraft.io}   # the setup page's sign-in (its settings)
       BACKTESTER_URL: http://backtester:8090
+      ML_URL: http://ml:8091
       ENGINE_DATA_DIR: /data
       CH_URL: ${CH_URL:-http://clickhouse:8123}
       CH_USER: ${CH_USER:-engine}
@@ -98,6 +99,26 @@ services:
     environment:
       CLOUD_URL: ${CLOUD_URL:-https://charts.kairocraft.io}   # its licence check reads the cloud's public keys
     mem_limit: ${BACKTESTER_MEMORY:-1500m}
+    pids_limit: 64
+    restart: unless-stopped
+
+  # machine learning models (Premium): training jobs, and the screens / backtests / paper strategies / alerts whose
+  # conditions use a trained model. Off unless turned on: COMPOSE_PROFILES=ml (or docker compose --profile ml up -d)
+  ml:
+    logging: *logging
+    profiles: ["ml"]
+    image: ${IMAGE_PREFIX:-ghcr.io/kairocrafthq/charts}-ml:${VERSION:-latest}
+    read_only: true
+    tmpfs:
+      - /cache:uid=10001,gid=10001
+      - /tmp                         # PyTorch needs a temporary directory
+    volumes:
+      - mlmodels:/data/models
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      CLOUD_URL: ${CLOUD_URL:-https://charts.kairocraft.io}
+    mem_limit: ${ML_MEMORY:-2g}
     pids_limit: 64
     restart: unless-stopped
 
@@ -192,6 +213,7 @@ services:
 
 volumes:
   enginedata:
+  mlmodels:
   jsrun:
   chdata:
   caddydata:

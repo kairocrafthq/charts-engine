@@ -27,6 +27,9 @@ It also runs what needs that history around the clock:
   your own account Alpaca (US stocks) and Polygon / Massive (stocks, forex, crypto).
 - **Screener and strategy tester**: screens, backtests and parameter optimisation on the full history. They run in
   the backtester (numpy / numba / TA-Lib).
+- **Machine learning models** (optional, the `ml` profile): models on the screener's indicators, trained
+  walk-forward on your history (out-of-sample scores only), then used as conditions of screens, backtests, paper
+  strategies and alerts. They run in the ML service (its own image, `…-ml`).
 - **Server-side alerts, 24/7**: price, drawing, indicator (including your own ChartScript indicators), watchlist,
   screener and strategy alerts. Paper-trading strategies and the paper accounts' orders also run here.
 
@@ -213,7 +216,17 @@ docker run -d --name engine --restart unless-stopped \
   -e SECRET_KEY=<a long random string, kept: it encrypts the passwords and API keys you enter> \
   -e BACKTESTER_URL=http://backtester:8090 \
   $IMG-engine:$VERSION
+
+# optional, machine learning models: like the backtester, plus a volume for the trained models
+docker run -d --name engine-ml --restart unless-stopped \
+  --network kairocraft-engine --network-alias ml \
+  --read-only --tmpfs /cache:uid=10001,gid=10001 --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  --memory 2g --pids-limit 64 -v engine-models:/data/models \
+  -e CLOUD_URL=https://charts.kairocraft.io \
+  $IMG-ml:$VERSION
 ```
+
+With Compose, the ML service is the `ml` profile (`COMPOSE_PROFILES=ml` in `.env`, its memory `ML_MEMORY`).
 
 Then open `http://localhost:8090/setup?token=<SETUP_TOKEN>`. Without ClickHouse the engine starts but has no market
 history: use Compose's `clickhouse` profile, or run `clickhouse/clickhouse-server` on the same network.
@@ -237,6 +250,7 @@ address you give it in the app.
 | | Required? | |
 |---|---|---|
 | The engine, the jsworker, the backtester | yes | the three images |
+| The ML service | no | its own image, for machine learning models (`ml` profile) |
 | ClickHouse | yes, for history | bundled (`clickhouse` profile) or your own; without it only live data |
 | The cloud (`CLOUD_URL`) | yes | pairing, the licence (no licence, no service), your alerts' definitions |
 | The collector | no | off until you accept its terms and start it on the engine's page |

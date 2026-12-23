@@ -42,6 +42,11 @@ typing-extensions PSF, tzdata Apache 2.0, urllib3 MIT, setuptools MIT).
 Backtester (`backtester/requirements.txt`): numpy (BSD 3-Clause), numba and llvmlite (BSD 2-Clause), TA-Lib's Python
 wrapper `ta-lib` (BSD 2-Clause) with the TA-Lib C library (BSD 3-Clause).
 
+ML service (`backtester/requirements-ml.txt`, the ML image only, on top of the backtester's): PyTorch, CPU build
+(`torch`, BSD 3-Clause; its bundled libraries' notices ship inside the wheel), filelock (Unlicense), fsspec
+(BSD 3-Clause), Jinja2 and MarkupSafe (BSD 3-Clause), mpmath (BSD 3-Clause), NetworkX (BSD 3-Clause), SymPy
+(BSD 3-Clause), typing_extensions (PSF 2.0).
+
 ## Runtimes
 
 - Python (PSF License), in the `python` base images of the engine and the backtester.

@@ -699,7 +699,8 @@ def _run_strategy_alerts(lst: list[dict]) -> int:
             res = screener.bt("/paper", {"source": screener.source_cfg(src), "strategy": strategy,
                                          "symbols": [x.rpartition(":")[2] for x in sp["symbols"]],
                                          "state": {k: [v.get("resume"), v.get("last")] for k, v in state.items() if v.get("resume")},
-                                         "start": sp["started"], "size": stg["spec"].get("size") or 1000}, timeout=120)["symbols"]
+                                         "start": sp["started"], "size": stg["spec"].get("size") or 1000}, timeout=120,
+                                        uid=a["user_id"])["symbols"]
         except Exception as e:
             events.log("alerts.error", f"A strategy alert could not be checked: {e}", level="error", alert=a["id"])
             continue

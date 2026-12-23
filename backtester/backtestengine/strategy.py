@@ -40,6 +40,9 @@ import numpy as np
 from . import data, indicators
 
 WARM = 256
+# a trained model's probability as an operand ({'model': id, 'sh'}): set by the ML service (ml/operand.py), which
+# alone has the models; elsewhere such an operand is refused
+MODEL_SERIES = None
 _SERIES_MB = int(os.environ.get('BT_SERIES_MB', 400))
 
 
@@ -157,7 +160,11 @@ class Frame:
         k = repr(o)
         if k not in self._cache:
             sh = o.get('sh', 0)
-            if 'px' in o:
+            if 'model' in o:
+                if MODEL_SERIES is None:
+                    raise ValueError('a trained model runs only in the ML service of the User Engine')
+                s = _shift(MODEL_SERIES(self, o['model']), sh)
+            elif 'px' in o:
                 s = _shift(getattr(self.c, o['px']).astype(float), sh)
             elif self.warmup == 'full':
                 full = _shift(self._full(o), sh)

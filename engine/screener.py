@@ -22,6 +22,11 @@ from . import events
 from .cloudrpc import user_fn
 
 BT_URL = os.environ.get("BACKTESTER_URL", "http://127.0.0.1:8090").rstrip("/")
+# the ML service (compose profile "ml"): it carries the backtester's code, so screens / backtests / paper steps whose
+# conditions use a trained model ({"model": id}) go there, with the user whose models they may read
+ML_URL = os.environ.get("ML_URL", "http://ml:8091").rstrip("/")
+ML_ROUTES = ("/screen", "/backtest", "/optimize", "/paper")
+ML_OFF = "Machine learning models run in the User Engine's ML service, which is not running (docker compose --profile ml up -d)"
 MAX_NAME = 80
 
 
@@ -31,13 +36,27 @@ class BTError(Exception):
         self.status = status
 
 
-def bt(path: str, body: dict | None = None, timeout: float = 120) -> dict:
+def uses_model(o) -> bool:
+    """Whether a strategy / screen / request names a trained model anywhere (operands nest in groups and exits)."""
+    if isinstance(o, dict):
+        return isinstance(o.get("model"), str) or any(uses_model(v) for v in o.values())
+    if isinstance(o, list):
+        return any(uses_model(v) for v in o)
+    return False
+
+
+def bt(path: str, body: dict | None = None, timeout: float = 120, uid: str | None = None, base: str | None = None) -> dict:
+    url = base or BT_URL
+    if base is None and path in ML_ROUTES and uses_model(body):
+        if not uid:
+            raise BTError(400, "A model needs the signed-in user")
+        body, url = {**body, "uid": uid}, ML_URL
     data = None if body is None else json.dumps(body, separators=(",", ":")).encode()
     headers = {"Content-Type": "application/json"}
     # the backtester checks the engine's licence on every call
     from . import licence
     headers["X-Licence"] = licence._tok.get("token") or ""
-    req = urllib.request.Request(BT_URL + path, data=data, headers=headers)
+    req = urllib.request.Request(url + path, data=data, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())
@@ -48,6 +67,8 @@ def bt(path: str, body: dict | None = None, timeout: float = 120) -> dict:
             msg = str(e.reason)
         raise BTError(400 if e.code == 400 else 502, msg) from None
     except (urllib.error.URLError, OSError, TimeoutError) as e:
+        if url == ML_URL:
+            raise BTError(503, ML_OFF) from None
         raise BTError(503, f"The backtester is not reachable ({getattr(e, 'reason', e)})") from None
 
 
@@ -182,7 +203,7 @@ def run(uid: str, spec: dict, timeout: float = 120) -> dict:
     spec = normalize_spec(spec)
     src = _source(spec["source"])
     res = bt("/screen", {"source": source_cfg(src), "tf": spec["tf"], "conds": spec["conds"], "columns": spec["columns"],
-                         "symbols": universe_symbols(uid, src, spec["universe"])}, timeout=timeout)
+                         "symbols": universe_symbols(uid, src, spec["universe"])}, timeout=timeout, uid=uid)
     tick = {}
     if src.live:
         try:
@@ -213,7 +234,7 @@ def backtest(user, body: dict) -> dict:
                  "leverage": pr["leverage"], "funding": pr["funding"]}
     res = bt("/backtest", {"source": source_cfg(src), "strategy": body.get("strategy"), "symbols": syms,
                            "start": body.get("start"), "end": body.get("end"), "size": body.get("size") or 1000,
-                           "costs": costs, "max_symbols": max(len(syms), 1)}, timeout=300)
+                           "costs": costs, "max_symbols": max(len(syms), 1)}, timeout=300, uid=user.id)
     for s in res["symbols"]:
         s["symbol"] = f"{src.prefix}:{s['symbol']}"
     return res
@@ -240,7 +261,7 @@ def optimize(user, body: dict) -> dict:
     return bt("/optimize", {"source": source_cfg(src), "strategy": body.get("strategy"), "params": body.get("params"),
                             "symbols": syms, "start": body.get("start"), "end": body.get("end"),
                             "size": body.get("size") or 1000, "costs": costs, "oos": body.get("oos", 0.3),
-                            "metric": body.get("metric") or "net", "max_symbols": max(len(syms), 1)}, timeout=300)
+                            "metric": body.get("metric") or "net", "max_symbols": max(len(syms), 1)}, timeout=300, uid=user.id)
 
 
 # --------------------------------------------------------------------------- warm-up

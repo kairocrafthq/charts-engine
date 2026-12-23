@@ -72,7 +72,7 @@ def step(p: dict, uid: str) -> None:
     state = {s.rpartition(":")[2]: v for s, v in p["state"].items()}
     res = screener.bt("/paper", {"source": screener.source_cfg(src), "strategy": p["strategy"], "symbols": names,
                                  "state": {k: [v.get("resume"), v.get("last")] for k, v in state.items() if v.get("resume")},
-                                 "start": p["started_at"], "size": UNIT, "costs": _costs(props)}, timeout=120)["symbols"]
+                                 "start": p["started_at"], "size": UNIT, "costs": _costs(props)}, timeout=120, uid=uid)["symbols"]
     if all(r.get("status") in ("skip", None) for r in res.values()):
         return
     # the user changed the strategy meanwhile: nothing is traded on the account

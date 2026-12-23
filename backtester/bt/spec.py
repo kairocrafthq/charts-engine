@@ -4,6 +4,7 @@ Everything that reaches the engine passes through here: a request can only name 
 timeframes and bounded numbers (no expressions, no code).
 """
 import math
+import re
 
 from backtestengine import indicators
 
@@ -16,6 +17,7 @@ OPS = ('<', '>', 'xup', 'xdn')
 MAX_CONDS = 12
 MAX_COLUMNS = 12
 MAX_SHIFT = 50
+MODEL_ID = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
 
 class SpecError(ValueError):
@@ -51,6 +53,11 @@ def operand(o, tf_engine=None):
         return {'x': _expr(o['x'], 'number', tf_engine)}
     if 'const' in o:
         return {'const': float(_num(o['const'], 'value'))}
+    if 'model' in o:   # a trained model's probability (ml/: runs in the User Engine's ML service)
+        m = o['model']
+        if not isinstance(m, str) or not MODEL_ID.match(m):
+            raise SpecError('model: an id of letters, digits, _ and -')
+        return {'model': m, 'sh': int(_num(o.get('sh', 0) or 0, 'shift', 0, MAX_SHIFT))}
     sh = int(_num(o.get('sh', 0) or 0, 'shift', 0, MAX_SHIFT))
     otf = tf(o['tf'], 'operand timeframe') if o.get('tf') else None
     if 'px' in o:

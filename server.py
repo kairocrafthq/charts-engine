@@ -17,12 +17,12 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from engine import alerts, ch, cloudrpc, config, datasources, flow, licence, live, market, paper, plans, screener, secretbox, tokens, trading
+from engine import alerts, ch, cloudrpc, config, datasources, flow, licence, live, market, ml, paper, plans, screener, secretbox, tokens, trading
 from engine.collector import core as collector, terms as collector_terms
 from engine import access, events, health
 
 
-MARKET_ROUTES = {"symbols", "timeframes", "bars", "flow", "quotes", "symbol", "listing", "screener", "backtest", "optimize"}
+MARKET_ROUTES = {"symbols", "timeframes", "bars", "flow", "quotes", "symbol", "listing", "screener", "backtest", "optimize", "ml"}
 ADMIN_ROUTES = {"datasources", "ratelimit", "collector", "access", "activity", "diagnostics"}   # the engine's own data sources, collector, exchange budget, its events
 
 
@@ -351,6 +351,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(screener.optimize(user, self._body()))
             if route == "backtest" and method == "POST":
                 return self._json(screener.backtest(user, self._body()))
+            # machine learning models (the ML service)
+            if route == "ml":
+                sub = parts[1:]
+                if method == "GET" and sub == ["catalog"]:
+                    return self._json(ml.catalog())
+                if method == "POST" and sub == ["train"]:
+                    return self._json(ml.train(user, self._body()))
+                if method == "GET" and len(sub) == 2 and sub[0] == "jobs":
+                    return self._json(ml.job(user, sub[1], int(q.get("since") or 0)))
+                if method == "POST" and len(sub) == 3 and sub[0] == "jobs" and sub[2] == "stop":
+                    return self._json(ml.stop(user, sub[1]))
+                if method == "GET" and sub == ["models"]:
+                    return self._json(ml.models(user))
+                if method == "GET" and len(sub) == 2 and sub[0] == "models":
+                    return self._json(ml.model(user, sub[1]))
+                if method == "DELETE" and len(sub) == 2 and sub[0] == "models":
+                    return self._json(ml.delete(user, sub[1]))
         except ValueError as e:
             raise HttpError(400, str(e))
         raise HttpError(404, "Not found")
