@@ -641,6 +641,9 @@ docker build -f docker/engine.Dockerfile -t charts-engine .
 
 `server.py` runs the engine from source (`CLOUD_URL`, `CH_URL`, … in the environment or in `.env`).
 
+Pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says how they get in (applied by a maintainer with you
+as co-author, then published here).
+
 ## Licence
 
 [Elastic License 2.0](LICENSE). You may use, copy, modify and run the engine, also for your own business. You may
