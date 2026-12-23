@@ -1,5 +1,5 @@
 # Installed with --no-deps (docker/engine.Dockerfile): CCXT without aiohttp / uvloop / zlib-ng (no wheels for this
 # Python; the collector uses CCXT's synchronous API only). Pinned with its hashes (pip --require-hashes).
-ccxt==4.5.97 \
-    --hash=sha256:a96f9e5fb48f65454f048b6005e5fa7f274540608fff247eb94e5533529eabaf \
-    --hash=sha256:f02c34565c586503ce1f5442b3e56607c1b279de41f956d472a1ed9ad7f469e6
+ccxt==4.5.98 \
+    --hash=sha256:9cb94956072852c22fc823f03c487587a8a0443c0eab43a64284edcb77dced86 \
+    --hash=sha256:cc2bd48d13ce20bc3aed1064045f866f91f89b8d98e28e5179c07e52c20625e1
