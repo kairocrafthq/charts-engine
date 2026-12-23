@@ -64,6 +64,7 @@ async function loadHealth() {
   $('#h-data').replaceChildren(...(data.length ? data.map(row) : [h('li', { className: 'rows-empty muted small', textContent: health ? 'No data source runs yet: start the collector or add your ClickHouse under Settings.' : '' })]));
   $('#checked').textContent = health ? `Checked ${new Date(health.at * 1000).toLocaleTimeString()}, refreshed every 10 seconds` : '';
   devices();
+  mlBlock();
   overall();
 }
 
@@ -145,6 +146,32 @@ function devices() {
   if (here) fingerprint();
   if (!$('#os-tabs').childElementCount) osTabs();
 }
+// ---- machine learning (optional, its own service and image): installed or how to install (a command to paste)
+function mlCommand() {
+  const v = /^\d+\.\d+\.\d+$/.test(status?.build || '') ? status.build : null;   // this engine's own release
+  const url = v ? `https://github.com/kairocrafthq/charts-engine/releases/download/v${v}/install.sh`
+    : 'https://github.com/kairocrafthq/charts-engine/releases/latest/download/install.sh';
+  return `curl -fsSLO ${url}\nENGINE_ML=1 sh install.sh`;
+}
+function mlBlock() {
+  const it = (health?.items || []).find(i => i.id === 'ml');
+  const box = $('#ml-state');
+  if (!health) return;
+  const on = it?.state === 'ok';
+  box.dataset.state = on ? 'ok' : '';
+  box.replaceChildren(on
+    ? h('p', { dataset: { testid: 'setup-ml-on' } }, h('strong', { textContent: 'Machine learning: running. ' }), 'Train models in the app\'s Machine Learning tab; they are stored on this machine.')
+    : h('p', { className: 'measure' }, h('strong', { textContent: 'Not installed. ' }),
+      'Train models on your indicators (gradient boosting, LSTM, Transformer, reinforcement learning agents and more) on this machine. It adds a service of its own: about 450 MB to download, 1.4 GB on disk.'),
+    on ? null : h('button', { className: 'btn primary small', type: 'button', textContent: 'Install machine learning…', dataset: { testid: 'setup-ml-install' }, onclick: () => {
+      $('#ml-cmd').textContent = mlCommand();
+      $('#ml-copy').textContent = 'Copy';
+      $('#ml-dialog').showModal();
+    } }));
+}
+$('#ml-copy').onclick = async (e) => {
+  try { await navigator.clipboard.writeText($('#ml-cmd').textContent); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Select and copy'; }
+};
 setInterval(() => { if (!document.hidden) loadHealth(); }, 10_000);
 setInterval(() => { if (!document.hidden) load(); }, 60_000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadHealth(); });

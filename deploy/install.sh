@@ -15,7 +15,9 @@
 # name: HTTPS by Let's Encrypt), ENGINE_BIND (127.0.0.1; 0.0.0.0 for the local network), ENGINE_PORT (8090),
 # CH_URL / CH_USER / CH_PASSWORD (your own ClickHouse instead of the bundled one), ENGINE_LAN_IP (+ ENGINE_LAN_PORT,
 # 8443): HTTPS on your local network for the app on your other devices (profile lan-https; asked when a terminal is
-# there, off by default). ENGINE_ASK=0: never ask.
+# there, off by default). ENGINE_ML=1: the machine learning service (profile ml, its own image with PyTorch's CPU
+# build: about 450 MB to download, 1.4 GB on disk); ENGINE_ML=0: off again, its container and image removed.
+# ENGINE_ASK=0: never ask.
 #
 # Everything runs inside main(), called on the last line: a download cut short runs nothing.
 set -eu
@@ -204,6 +206,22 @@ main() {
     say "HTTPS on your network: on, at $lan"
   fi
 
+  # ---- machine learning (optional): ENGINE_ML=1 on, ENGINE_ML=0 off (unset: as it was)
+  cur=$(sed -n 's/^COMPOSE_PROFILES=//p' .env)
+  case "${ENGINE_ML:-}" in
+    1|y|yes)
+      case ",$cur," in *,ml,*) ;; *) set_env COMPOSE_PROFILES "${cur:+$cur,}ml" ;; esac
+      say "Machine learning: on (its image is about 450 MB to download, 1.4 GB on disk)"
+      ;;
+    0|n|no)
+      img=$(docker compose images -q ml 2>/dev/null || true)   # while the profile is still on
+      docker compose rm -sf ml >/dev/null 2>&1 || true
+      for i in $img; do docker image rm "$i" >/dev/null 2>&1 || true; done
+      set_env COMPOSE_PROFILES "$(printf '%s' ",$cur," | sed 's/,ml,/,/g; s/^,//; s/,$//')"
+      say "Machine learning: off (its container and image removed; your trained models stay in the volume)"
+      ;;
+  esac
+
   # ---- start
   say "Starting the User Engine $RELEASE…"
   if [ "${ENGINE_NO_PULL:-0}" != "1" ]; then docker compose pull -q; fi   # ENGINE_NO_PULL=1: images already here (tests)
@@ -253,6 +271,10 @@ main() {
     say "  Address:  http://localhost:$port  (enter it in the app's User Engine… dialog)"
   fi
   say "  Update:   download and run the newer release's install.sh (README.md)"
+  case ",$(sed -n 's/^COMPOSE_PROFILES=//p' .env)," in
+    *,ml,*) say "  Machine learning: on (ENGINE_ML=0 sh install.sh turns it off)" ;;
+    *) say "  Machine learning (optional, Premium): ENGINE_ML=1 sh install.sh  (about 450 MB to download, 1.4 GB on disk)" ;;
+  esac
 }
 
 main "$@"

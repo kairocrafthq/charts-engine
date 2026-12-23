@@ -281,3 +281,18 @@ input[type=checkbox], input[type=radio] { width: auto; padding: 0; accent-color:
 .prose :target { scroll-margin-top: 88px; }
 .prose h3:target { color: var(--accent-text); }
 .nav a + .btn { margin-left: 4px; }
+
+/* the setup page's dialogs (machine learning) */
+.modal { max-width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--surface); color: inherit; }
+.modal::backdrop { background: rgba(0, 0, 0, 0.6); }
+.modal-in { padding: 28px; }
+.modal-in > h2 { margin-top: 0; }
+.modal-in h3 { margin: 20px 0 6px; font-size: 1.05rem; }
+.ml-pkgs { padding-left: 1.2em; }
+.ml-pkgs li { margin: 6px 0; }
+.ml-cost { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 14px 0 0; }
+.ml-cost > div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.ml-cost dt { font-size: 12px; color: var(--muted); }
+.ml-cost dd { margin: 2px 0 0; }
+.modal-foot { display: flex; justify-content: flex-end; margin-top: 20px; }

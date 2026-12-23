@@ -226,7 +226,10 @@ docker run -d --name engine-ml --restart unless-stopped \
   $IMG-ml:$VERSION
 ```
 
-With Compose, the ML service is the `ml` profile (`COMPOSE_PROFILES=ml` in `.env`, its memory `ML_MEMORY`).
+With Compose, the ML service is the `ml` profile (`COMPOSE_PROFILES=ml` in `.env`, its memory `ML_MEMORY`). The
+installer turns it on with `ENGINE_ML=1 sh install.sh` (about 450 MB to download: PyTorch's CPU build and its helpers;
+1.4 GB on disk) and off with `ENGINE_ML=0 sh install.sh` (its container and image removed, trained models kept). The
+engine's setup page shows whether it runs and, when not, the lines to paste.
 
 Then open `http://localhost:8090/setup?token=<SETUP_TOKEN>`. Without ClickHouse the engine starts but has no market
 history: use Compose's `clickhouse` profile, or run `clickhouse/clickhouse-server` on the same network.

@@ -92,6 +92,13 @@ def services() -> list[dict]:
         out.append(_item("backtester", "Backtester", "ok", "Answers (screener, backtests, optimizer, paper strategies)"))
     except Exception as e:   # noqa: BLE001
         out.append(_item("backtester", "Backtester", "bad", f"Not reachable: {_short(getattr(e, 'reason', e))}"))
+    from .screener import ML_URL
+    try:   # optional (profile ml): off is not a fault
+        with urllib.request.urlopen(ML_URL + "/health", timeout=3) as r:
+            r.read()
+        out.append(_item("ml", "Machine learning", "ok", "Answers (training, models in strategies and screens)"))
+    except Exception:   # noqa: BLE001
+        out.append(_item("ml", "Machine learning", "off", "Not installed (optional): see Machine Learning below"))
     from . import jsrunner
     if jsrunner.SOCKET:
         try:

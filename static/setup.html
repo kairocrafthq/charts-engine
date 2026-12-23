@@ -20,6 +20,7 @@
 <nav class="side" aria-label="On this page">
 <a href="#status">Status</a>
 <a href="#devices">Other devices</a>
+<a href="#ml">Machine learning</a>
 <a href="#pair" id="side-pair" hidden>Pair</a>
 <a href="#settings" id="side-settings" hidden>Settings</a>
 <a href="guide">Guide</a>
@@ -79,6 +80,43 @@ every 12 hours); installing the root lasts. A device that trusts this root trust
 authority signs: install it only on your own devices, and remove it when you stop using the engine.</p>
 </div>
 </section>
+
+<section id="ml" class="block" aria-labelledby="ml-title" data-testid="setup-ml">
+<h2 id="ml-title">Machine Learning <span class="fold-tag">Optional</span></h2>
+<div id="ml-state" class="callout" data-testid="setup-ml-state"><p class="muted">Checking…</p></div>
+</section>
+
+<dialog id="ml-dialog" class="modal" aria-labelledby="ml-dialog-title" data-testid="setup-ml-dialog">
+<form method="dialog" class="modal-in">
+<h2 id="ml-dialog-title">Install machine learning</h2>
+<p class="measure">The app's <em>Machine Learning</em> tab (Premium) trains models on your indicators here, on this
+machine, and uses them in strategies, backtests, screens and alerts. It runs as a service of its own, with its own image,
+so the engine stays small for those who do not use it.</p>
+<h3>What it downloads</h3>
+<ul class="ml-pkgs">
+<li><strong>PyTorch</strong>, its CPU build (no graphics card needed): the LSTM, Transformer, CNN, shape embeddings and the PPO / DQN agents. About 225 MB of the download.</li>
+<li>Its helpers: SymPy, NetworkX, Jinja2, filelock, fsspec, mpmath.</li>
+<li>The backtester's numerical packages: NumPy, Numba and TA-Lib (gradient boosting, regimes, the rule search).</li>
+</ul>
+<dl class="ml-cost">
+<div><dt>Download</dt><dd>about 450 MB</dd></div>
+<div><dt>Disk</dt><dd>about 1.4 GB</dd></div>
+<div><dt>Memory</dt><dd>up to 2 GB while a model trains (<code>ML_MEMORY</code> in <code>.env</code>)</dd></div>
+<div><dt>Processor</dt><dd>2 threads while training (<code>ML_THREADS</code>), idle otherwise</dd></div>
+</dl>
+<h3>How to install</h3>
+<ol class="steps">
+<li>Open a terminal on the machine the engine runs on: on Windows the Ubuntu app (WSL), on macOS Terminal, on Linux or a server a shell (SSH).</li>
+<li>Copy these lines, paste them and press Enter. The installer finds the engine's folder itself, keeps your settings and data, and starts the service:
+<div class="update-cmd"><pre><code id="ml-cmd" data-testid="setup-ml-cmd"></code></pre><button class="btn small" type="button" id="ml-copy" data-testid="setup-ml-copy">Copy</button></div></li>
+<li>Wait a few minutes for the download. This page then shows <em>Machine learning: running</em>, and the app's Machine Learning tab can train.</li>
+</ol>
+<p class="small muted measure">By hand instead: add <code>ml</code> to <code>COMPOSE_PROFILES</code> in the engine's <code>.env</code>
+(e.g. <code>COMPOSE_PROFILES=clickhouse,ml</code>), then <code>docker compose up -d</code> in its folder.
+To remove it later: the same lines with <code>ENGINE_ML=0</code> (its container and image are deleted; trained models stay).</p>
+<div class="modal-foot"><button class="btn primary" value="close" data-testid="setup-ml-close">Close</button></div>
+</form>
+</dialog>
 
 <section id="pair" class="block measure" hidden aria-labelledby="pair-title">
 <h2 id="pair-title">Pair with Your Account</h2>
