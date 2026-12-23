@@ -33,7 +33,7 @@ jobs:
           scanners: vuln,secret,misconfig
           format: sarif
           output: trivy-source.sarif
-      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3   # v4.39.6
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c   # v4.39.7
         if: always()
         with:
           sarif_file: trivy-source.sarif
@@ -80,7 +80,7 @@ jobs:
           scanners: vuln,secret,misconfig
           format: sarif
           output: trivy-${{ matrix.image }}.sarif
-      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3   # v4.39.6
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c   # v4.39.7
         if: always()
         with:
           sarif_file: trivy-${{ matrix.image }}.sarif
@@ -145,7 +145,7 @@ jobs:
           scanners: vuln,secret
           format: sarif
           output: trivy-released-${{ matrix.image }}.sarif
-      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3   # v4.39.6
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c   # v4.39.7
         if: steps.ref.outputs.found == '1'
         with:
           sarif_file: trivy-released-${{ matrix.image }}.sarif
