@@ -12,7 +12,7 @@ requests>=2.32,<3
 certifi
 typing_extensions
 # the collector's Yahoo Finance plugin (unofficial, personal use)
-yfinance==1.8.0
+yfinance==1.9.0
 # versions with the fixes of known vulnerabilities (Trivy)
 urllib3>=2.8.0
 msgpack>=1.2.3
