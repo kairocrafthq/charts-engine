@@ -605,6 +605,9 @@ function crRuntime(factory, bars, inputValues, env, parent) {
     if (!(n2 >= 0) || j < 0 || j >= n) return NaN;
     return seriesAt(name, j);
   };
+  // a series' history for the functions that look back over it: value j bars ago, and how many bars it has
+  R.HB = (name) => ({ at: (j) => R.BH(name, j), n: R.i + 1 });
+  R.HV = (s) => ({ at: (j) => R.H(s, j), n: s.C.k + 1 });
   R.t = (x) => x === true || (typeof x === 'number' && x !== 0 && x === x) || (typeof x === 'string' && x !== '') || (x !== null && typeof x === 'object');
   R.not = (a) => (crNA(a) ? NaN : !R.t(a));
   R.and = (a, b) => R.t(a) && R.t(b);   // both sides already evaluated (version 5)
@@ -829,6 +832,16 @@ function crRuntime(factory, bars, inputValues, env, parent) {
     }
     return [best, best === best ? at2 : NaN];
   };
+  const extremeH = (h, len, max) => {
+    if (!(len >= 1) || h.n < len) return [NaN, NaN];
+    let best = NaN, at2 = 0;
+    for (let j = 0; j < len; j++) {
+      const x = crNum(h.at(j));
+      if (x !== x) continue;
+      if (best !== best || (max ? x > best : x < best)) { best = x; at2 = -j; }
+    }
+    return [best, best === best ? at2 : NaN];
+  };
   const hiLoArgs = (src, len, which) => (len === undefined ? [which === 'max' ? bars[R.i].high : bars[R.i].low, len0(src)] : [src, len0(len)]);
   const changeK = (s, k, v, len = 1) => {
     const a = put(s, 'x', k, v);
@@ -903,6 +916,10 @@ function crRuntime(factory, bars, inputValues, env, parent) {
     ta_lowest: (C, site, src, len) => { const [v, l] = hiLoArgs(src, len, 'min'); return extreme(st(C, site), C.k, v, l, false)[0]; },
     ta_highestbars: (C, site, src, len) => { const [v, l] = hiLoArgs(src, len, 'max'); return extreme(st(C, site), C.k, v, l, true)[1]; },
     ta_lowestbars: (C, site, src, len) => { const [v, l] = hiLoArgs(src, len, 'min'); return extreme(st(C, site), C.k, v, l, false)[1]; },
+    ta_highest_h: (C, site, h, len) => extremeH(h, len0(len), true)[0],
+    ta_lowest_h: (C, site, h, len) => extremeH(h, len0(len), false)[0],
+    ta_highestbars_h: (C, site, h, len) => extremeH(h, len0(len), true)[1],
+    ta_lowestbars_h: (C, site, h, len) => extremeH(h, len0(len), false)[1],
     ta_change: (C, site, src, len = 1) => changeK(st(C, site), C.k, src, len),
     ta_mom: (C, site, src, len = 1) => changeK(st(C, site), C.k, crNum(src), len),
     ta_roc: (C, site, src, len = 1) => {

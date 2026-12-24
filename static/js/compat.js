@@ -551,6 +551,7 @@ export function parse(src) {
 }
 
 // ------------------------------------------------------------------------------------------------ compiler
+const HIST_FNS = new Set(['ta.highest', 'ta.lowest', 'ta.highestbars', 'ta.lowestbars']);
 const SERIES_IDS = new Set(['open', 'high', 'low', 'close', 'volume', 'time', 'time_close', 'hl2', 'hlc3', 'ohlc4',
   'hlcc4', 'bar_index', 'time_tradingday']);
 
@@ -582,6 +583,8 @@ export function compile(src) {
     if (Array.isArray(node)) { for (const x of node) historyNames(x, set); return set; }
     if (node.type === 'FuncDef') return set;   // its own scope
     if (node.type === 'Index' && node.obj.type === 'Id') set.add(node.obj.name);
+    // ta.highest(x, n) & co. read x's history (also when called only on some bars): x keeps it
+    if (node.type === 'Call' && HIST_FNS.has(dotted(node.callee) ?? '') && node.args.length >= 2 && node.args[0].type === 'Id') set.add(node.args[0].name);
     for (const k in node) if (k !== 'type' && node[k] && typeof node[k] === 'object') historyNames(node[k], set);
     return set;
   }
@@ -737,6 +740,20 @@ export function compile(src) {
       if (S[d] && d.startsWith('strategy.') && n.named.when) {
         const { when, ...rest } = n.named;
         return `($.t(${ex(when, scope)}) ? ${call({ ...n, named: rest }, scope)} : NaN)`;
+      }
+      // ta.highest / lowest / highestbars / lowestbars on a series with a history (a bar series, or a variable that keeps
+      // one): read from that history, so a call made only on some bars (in an if, on the last bar) still sees the
+      // source's last `length` bars, not only the bars it was called on
+      if (HIST_FNS.has(d) && !Object.keys(n.named).length && n.args.length >= 1 && n.args.length <= 2) {
+        const src = n.args.length === 2 ? n.args[0] : { type: 'Id', name: /lowest/.test(d) ? 'low' : 'high' };
+        const len = n.args[n.args.length - 1];
+        let h = null;
+        if (src.type === 'Id') {
+          const v = scope.get(src.name);
+          if (v && v.slot) h = `$.HV(${v.js})`;
+          else if (!v && SERIES_IDS.has(src.name)) h = `$.HB(${J(src.name)})`;
+        }
+        if (h) return `$.b.${fnName(d)}_h(C, ${s}, ${h}, ${ex(len, scope)})`;
       }
       if (S[d]) {
         const sig = S[d];

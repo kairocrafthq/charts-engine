@@ -659,7 +659,14 @@ def _run_screener_alerts(lst: list[dict]) -> int:
 
 
 def _strategy_sig(strategy: dict) -> str:
-    return json.dumps(strategy, sort_keys=True, separators=(",", ":"))
+    """A digest of the whole strategy (its rules are not stored again in plain text next to the encrypted strategy)."""
+    import hashlib   # noqa: PLC0415
+    return "h1:" + hashlib.sha256(json.dumps(strategy, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _same_strategy(strategy: dict, sig) -> bool:
+    """The stored signature is this strategy's: the digest, or (alerts saved before the digest) the strategy's JSON."""
+    return sig == _strategy_sig(strategy) or sig == json.dumps(strategy, sort_keys=True, separators=(",", ":"))
 
 
 def _px(x) -> str:
@@ -688,8 +695,9 @@ def _run_strategy_alerts(lst: list[dict]) -> int:
         sig = _strategy_sig(strategy)
         # the strategy was edited (the signature is the whole strategy, its timeframe too): start again from now. Not
         # on the alert's own tf: the cloud keeps the one it was made with, so comparing it reset the alert every pass
-        if sig != sp.get("sig"):
+        if not _same_strategy(strategy, sp.get("sig")):
             sp = {**sp, "sig": sig, "started": int(now), "state": {}}
+        sp = {**sp, "sig": sig}   # an older plain-text signature becomes the digest
         a = {**a, "tf": strategy["tf"]}
         sp = {**sp, "name": stg["name"]}
         try:
