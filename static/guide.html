@@ -193,8 +193,12 @@ collector to include it.</p>
 <h3 id="fix-collector">Collector: off, or with an error</h3>
 <ul>
 <li><em>Off:</em> start it on the engine's page (<a href="#collect">Collect history</a>).</li>
-<li><em>Paused by the exchange's rate limit:</em> it waits and goes on by itself. The engine shares your network's
-limit with your browser: very large symbol lists make it wait more often.</li>
+<li><em>REST requests paused by the exchange's rate limit:</em> it waits and goes on by itself. Only requests count
+(history, the symbol list); the live websocket streams do not. The engine shares your network's limit with your
+browser: very large symbol lists make it wait more often.</li>
+<li><em>The cloud is not reachable (the licence is not renewed):</em> after a power cut or with no internet the engine
+cannot renew its licence. The collector goes on for 7 days (the date is shown) and the engine's own pages wait for the
+licence; when the internet is back the licence renews within a minute and the note goes away. Nothing to do.</li>
 <li><em>ClickHouse does not answer:</em> right after a start or an update ClickHouse needs a minute longer than the
 engine; the collector waits and says nothing. If it lasts more than a few minutes, the Activity says so: see
 <a href="#fix-clickhouse">ClickHouse</a>. When it answers again, the missed minutes are filled from the exchange.</li>

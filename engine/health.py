@@ -7,7 +7,7 @@ import socket
 import time
 import urllib.request
 
-from . import ch, cloudrpc, config, licence
+from . import ch, cloudrpc, config, licence, live
 
 STALE_WS = 180   # a websocket with no message this long is reported as silent
 
@@ -153,8 +153,16 @@ def data() -> list[dict]:
                 txt += f" ({L.get('streams', 0)} streams)"
         else:
             lvl, txt = "ok", state.capitalize()
+        # the exchange's own back-off (a 429 / 418 to a REST request: history, symbols; the websockets are not weighed)
+        backoff = int((live.usage().get(core.PROVIDER) or {}).get("until", 0))
+        if backoff > time.time():
+            lvl, txt = "warn", f"REST requests paused by the exchange's rate limit until {time.strftime('%H:%M', time.localtime(backoff))}"
+        # offline_until: the licence could not be renewed (the cloud not reachable: no internet, a power cut); the
+        # collector goes on until then (COLLECT_OFFLINE_DAYS after the licence expired) and resumes it by itself
         if st.get("offline_until", 0) > time.time():
-            lvl, txt = "warn", f"Paused by the exchange's rate limit until {time.strftime('%H:%M', time.localtime(st['offline_until']))}"
+            lvl = "warn"
+            txt += (f"; the cloud is not reachable (the licence is not renewed): collecting goes on until "
+                    f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(st['offline_until']))}, the engine's API waits for the licence")
         if st.get("error") and lvl == "ok":
             lvl = "warn"
             extra += f"; last error: {_short(st['error'])}"
