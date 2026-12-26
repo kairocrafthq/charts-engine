@@ -122,6 +122,11 @@ def services() -> list[dict]:
     return out
 
 
+def _when(t: float, date: bool = False) -> str:
+    """A time on the health page, in UTC and saying so (the engine's clock zone is the container's, not the user's)."""
+    return time.strftime("%Y-%m-%d %H:%M UTC" if date else "%H:%M UTC", time.gmtime(t))
+
+
 def _ws_text(connected: bool, last: float, reconnects: int) -> tuple[str, str]:
     if not connected:
         return "warn", f"Websocket not connected (reconnecting; {reconnects} reconnects so far)"
@@ -156,13 +161,14 @@ def data() -> list[dict]:
         # the exchange's own back-off (a 429 / 418 to a REST request: history, symbols; the websockets are not weighed)
         backoff = int((live.usage().get(core.PROVIDER) or {}).get("until", 0))
         if backoff > time.time():
-            lvl, txt = "warn", f"REST requests paused by the exchange's rate limit until {time.strftime('%H:%M', time.localtime(backoff))}"
+            lvl, txt = "warn", f"REST requests paused by the exchange's rate limit until {_when(backoff)}"
         # offline_until: the licence could not be renewed (the cloud not reachable: no internet, a power cut); the
         # collector goes on until then (COLLECT_OFFLINE_DAYS after the licence expired) and resumes it by itself
-        if st.get("offline_until", 0) > time.time():
+        if st.get("offline_until", 0) > time.time() and not licence.ok():
             lvl = "warn"
             txt += (f"; the cloud is not reachable (the licence is not renewed): collecting goes on until "
-                    f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(st['offline_until']))}, the engine's API waits for the licence")
+                    f"{_when(st['offline_until'], date=True)}, the engine's API waits for the licence. Signing in on this "
+                    "page (or opening the app) renews it at once")
         if st.get("error") and lvl == "ok":
             lvl = "warn"
             extra += f"; last error: {_short(st['error'])}"

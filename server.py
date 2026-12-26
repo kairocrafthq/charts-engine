@@ -151,6 +151,7 @@ class Handler(BaseHTTPRequestHandler):
             # an expired sign-in (a tab left open) is not a guess: it never locks the address out
             _bad_token(ip, sent and guess)
             raise HttpError(401, why if why == "Login required" else f"Sign-in refused: {why.lower()}")
+        licence.on_app_request()   # the app is open (the cloud reachable): an expired licence renews now
         return user
 
     def _ip(self) -> str:

@@ -192,12 +192,44 @@ def renew_now(reason: str = "") -> bool:
         u = out.get("update") if isinstance(out.get("update"), dict) else None
         _tok["update"] = {k: u.get(k) for k in ("latest", "current", "note", "notes_url", "installer", "steps", "warning")} if u else None
     _note_collect(claims)
+    try:   # the collector's offline grace ends now (its own loop looks at the licence only every few minutes)
+        from .collector import core
+        core._st["offline_until"] = 0
+    except Exception:   # noqa: BLE001
+        pass
     from . import localstore
     localstore.upsert("engine", [{"id": "licence", "token": out["token"], "updated_at": time.time()}])
     if reason:
         events.log("licence.renewed", f"Licence renewed ({reason}): {claims['plan'].capitalize()}, valid until "
                    f"{time.strftime('%Y-%m-%d %H:%M', time.gmtime(claims['exp']))} UTC", plan=claims["plan"], reason=reason)
     return True
+
+
+_app_try = {"at": 0.0, "busy": False}
+APP_RETRY_SEC = 15
+
+
+def on_app_request() -> None:
+    """A signed-in request from the app: the user has the app open, so the cloud is most likely reachable again (after
+    a power cut or an outage). Without a valid licence (expired; the collector on its offline grace) it is renewed now
+    in the background, not at the loop's next try; at most every APP_RETRY_SEC, one at a time. A refused engine
+    (revoked) is not asked again here."""
+    if _tok["claims"] and _tok["claims"]["exp"] > time.time() and not _tok["error"]:
+        return
+    if "refused" in (_tok["error"] or "") or "revoked" in (_tok["error"] or ""):
+        return
+    now = time.time()
+    with _tlock:
+        if _app_try["busy"] or now - _app_try["at"] < APP_RETRY_SEC:
+            return
+        _app_try.update(at=now, busy=True)
+
+    def go():
+        try:
+            renew_now("the app was opened")
+        finally:
+            _app_try["busy"] = False
+    threading.Thread(target=go, daemon=True, name="licence-app").start()
 
 
 def _drop(why: str, refused: bool = False) -> None:
